@@ -22,7 +22,7 @@ CRM для Coral Flowers и партнёрских магазинов (Lotus Bou
 6. **Project Settings → API**: скопируйте `Project URL` и `anon public` ключ.
 
 ### 2. Сайт (Vercel)
-1. Зарегистрируйтесь на vercel.com через GitHub, нажмите **Add New → Project** и выберите репозиторий `coral-crm`.
+1. Зарегистрируйтесь на vercel.com через GitHub, нажмите **Add New → Project** и выберите репозиторий `LONDON-FLOWERS-`.
 2. В **Environment Variables** добавьте:
    - `VITE_SUPABASE_URL` = Project URL
    - `VITE_SUPABASE_ANON_KEY` = anon public ключ
