@@ -1,0 +1,37 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { calcOrder, sumMonth } from '../src/calc.js';
+
+const lotus = { id: 'lotus', partner_pct: 50, paid_to_default: 'partner' };
+const royal = { id: 'royal', partner_pct: 70, paid_to_default: 'partner' };
+const coral = { id: 'coral', is_own: true };
+
+test('Lotus 50/50: прибыль = total − кост − доставка', () => {
+  const c = calcOrder({ total: 1000, cost: 400, delivery: 50, delivered_by: 'coral', paid_to: 'partner' }, lotus);
+  assert.equal(c.profit, 550);
+  assert.equal(c.mine, 275);
+  assert.equal(c.theirs, 275);
+  // партнёр получил 1000, Coral причитается 400 + 50 + 275
+  assert.equal(c.settle, 725);
+});
+
+test('Royal Roses 70/30, доставка партнёра', () => {
+  const c = calcOrder({ total: 1000, cost: 400, delivery: 100, delivered_by: 'partner', paid_to: 'partner' }, royal);
+  assert.equal(c.profit, 500);
+  assert.equal(c.theirs, 350);
+  assert.equal(c.mine, 150);
+  assert.equal(c.settle, 550);
+});
+
+test('деньги получил Coral: Coral должен партнёру', () => {
+  const c = calcOrder({ total: 1000, cost: 400, delivery: 100, delivered_by: 'partner', paid_to: 'coral' }, royal);
+  // партнёру: 1000 − (400 + 150) = 450 (его 350 + доставка 100)
+  assert.equal(c.settle, -450);
+});
+
+test('Coral Flowers: расходы месяца вычитаются', () => {
+  const s = sumMonth([{ business_id: 'coral', date: '2026-12-05', total: 500, cost: 200, delivery: 0 }], coral, '2026-12',
+    [{ business_id: 'coral', month: '2026-12', amount: 100 }]);
+  assert.equal(s.profit, 300);
+  assert.equal(s.mine, 200);
+});
