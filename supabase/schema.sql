@@ -76,7 +76,7 @@ create table if not exists public.expenses (
 -- Настройки (валюта)
 create table if not exists public.settings (
   id int primary key default 1 check (id = 1),
-  currency text not null default 'AED'
+  currency text not null default '£'
 );
 insert into public.settings (id) values (1) on conflict do nothing;
 

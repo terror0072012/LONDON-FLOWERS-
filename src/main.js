@@ -10,7 +10,7 @@ const MSHORT = ['янв','фев','мар','апр','май','июн','июл','
 const PALETTE = ['var(--s1)','var(--s2)','var(--s3)','var(--s4)'];
 const COSTCATS = ['Аренда','Зарплата флориста','Зарплата администратора','Упаковка и расходники','Реклама','Другое'];
 
-let me = null, profile = null, businesses = [], orders = [], expenses = [], profiles = [], currency = 'AED';
+let me = null, profile = null, businesses = [], orders = [], expenses = [], profiles = [], currency = '£';
 let demo = false, DEMO = null, editId = null, q = '', msg = '';
 const now = new Date(); let ym = now.getFullYear() * 12 + now.getMonth();
 
@@ -42,7 +42,7 @@ async function loadAll() {
     fetchAll('orders'),
     sb.from('settings').select('*').maybeSingle()]);
   if (b.error) throw b.error;
-  businesses = b.data; orders = o; currency = s.data?.currency || 'AED';
+  businesses = b.data; orders = o; currency = s.data?.currency || '£';
   if (isAdmin()) {
     expenses = await fetchAll('expenses');
     const p = await sb.from('profiles').select('*').order('created_at'); profiles = p.data || [];
@@ -233,7 +233,7 @@ function partnerView(b) {
   <div class="grid2"><div>${orderForm(b)}</div><div>${orderTable(b)}</div></div>`;
 }
 function reportText(b) {
-  const s = sm(b, mk(ym)), d = new Date(Math.floor(ym / 12), ym % 12, 1), f = v => nf.format(Math.round(v)) + ' ' + currency, pp = num(b.partner_pct);
+  const s = sm(b, mk(ym)), d = new Date(Math.floor(ym / 12), ym % 12, 1), f = v => fmt(v, currency), pp = num(b.partner_pct);
   return `${b.name} × Coral Flowers, ${MONTHS[d.getMonth()].toLowerCase()} ${d.getFullYear()}\nЗаказов: ${s.n}\nКлиенты заплатили: ${f(s.total)}\nКост букетов: ${f(s.cost)}\nДоставка: ${f(s.del)}\nЧистая прибыль: ${f(s.profit)}\nДоля ${b.name} (${pp}%): ${f(s.theirs)}\nДоля Coral (${100 - pp}%): ${f(s.mine)}\nК расчёту: ${Math.abs(s.settle) < .5 ? '0' : s.settle > 0 ? b.name + ' платит Coral ' + f(s.settle) : 'Coral платит ' + b.name + ' ' + f(-s.settle)}`;
 }
 function settingsView() {
@@ -277,7 +277,7 @@ document.addEventListener('submit', async e => {
     const r = await sb.from('expenses').insert({ business_id: f.dataset.biz, month: mk(ym), category: fd.category, amount: num(fd.amount), note: fd.note || '' });
     if (r.error) return fail('eerr', r.error); await loadAll(); render();
   } else if (f.id === 'sform') {
-    const c = await sb.from('settings').update({ currency: (fd.currency || '').trim() || 'AED' }).eq('id', 1);
+    const c = await sb.from('settings').update({ currency: (fd.currency || '').trim() || '£' }).eq('id', 1);
     if (c.error) return fail('serr', c.error);
     for (const b of businesses.filter(x => !x.is_own)) {
       const r = await sb.from('businesses').update({ name: fd[b.id + '.name'] || b.name, partner_pct: Math.min(100, Math.max(0, num(fd[b.id + '.partner_pct']))), delivered_by_default: fd[b.id + '.delivered_by_default'], paid_to_default: fd[b.id + '.paid_to_default'] }).eq('id', b.id);
