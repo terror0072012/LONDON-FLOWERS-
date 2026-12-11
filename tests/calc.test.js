@@ -35,3 +35,16 @@ test('Coral Flowers: расходы месяца вычитаются', () => {
   assert.equal(s.profit, 300);
   assert.equal(s.mine, 200);
 });
+
+import { sumPeriod, expensesIn } from '../src/calc.js';
+test('расходы месяца делятся по дням периода', () => {
+  const e = [{ business_id: 'coral', month: '2026-11', amount: 3000 }];
+  assert.equal(expensesIn(e, 'coral', '2026-11-01', '2026-11-30'), 3000);
+  assert.equal(expensesIn(e, 'coral', '2026-11-01', '2026-11-10'), 1000);
+  assert.equal(expensesIn(e, 'coral', '2026-12-01', '2026-12-31'), 0);
+});
+test('sumPeriod считает только заказы в границах периода', () => {
+  const os = [{ business_id: 'lotus', date: '2026-12-01', total: 100, cost: 40, delivery: 10 }, { business_id: 'lotus', date: '2026-12-08', total: 200, cost: 0, delivery: 0 }];
+  const s = sumPeriod(os, { id: 'lotus', partner_pct: 50, paid_to_default: 'partner' }, '2026-12-01', '2026-12-07');
+  assert.equal(s.n, 1); assert.equal(s.profit, 50); assert.equal(s.mine, 25); assert.equal(s.deliveries, 1);
+});
