@@ -16,7 +16,7 @@ const KINDS = [['day','День'],['week','Неделя'],['month','Месяц']
 const METRICS = [['mine','Ваша прибыль'],['total','Оборот'],['profit','Чистая прибыль'],['n','Заказы']];
 const ST = { new: 'Новый', work: 'В работе', done: 'Выполнен' };
 
-let me = null, profile = null, businesses = [], orders = [], expenses = [], profiles = [], currency = '£';
+let me = null, profile = null, businesses = [], orders = [], expenses = [], profiles = [], payments = [], goals = [], purchases = [], currency = '£';
 let demo = false, DEMO = null, editId = null, msg = '';
 const store = { get(k, d) { try { const v = localStorage.getItem('crm.' + k); return v ? JSON.parse(v) : d } catch (e) { return d } }, set(k, v) { try { localStorage.setItem('crm.' + k, JSON.stringify(v)) } catch (e) {} } };
 let P = store.get('period', null) || { kind: 'month', anchor: ds(new Date()) };
@@ -32,6 +32,11 @@ const PREFIX = ['£', '$', '€'];
 const fmt = (v, cur) => PREFIX.includes(cur) ? (v < 0 ? '−' : '') + cur + nf.format(Math.abs(Math.round(v))) : nf.format(Math.round(v)) + ' ' + cur;
 const money = v => esc(fmt(v, currency));
 const isAdmin = () => profile?.role === 'admin';
+const role = () => profile?.role || '';
+const seeMoney = () => isAdmin() || role() === 'partner';
+const SOURCES = [['instagram', 'Instagram'], ['whatsapp', 'WhatsApp'], ['site', 'Сайт'], ['kommo', 'Kommo'], ['phone', 'Телефон'], ['walkin', 'С улицы'], ['partner', 'Через партнёра'], ['other', 'Другое']];
+const srcName = k => (SOURCES.find(x => x[0] === k) || [, 'Не указан'])[1];
+const outward = pc => String(pc || '').toUpperCase().replace(/\s+/g, ' ').trim().split(' ')[0].replace(/[^A-Z0-9]/g, '');
 const D = () => demo ? DEMO : { orders, expenses };
 const BIZ = id => businesses.find(b => b.id === id);
 const colorOf = id => { const i = businesses.findIndex(b => b.id === id); return PALETTE[i % PALETTE.length] };
@@ -100,12 +105,15 @@ async function loadAll() {
   const [b, o, s] = await Promise.all([sb.from('businesses').select('*').order('sort'), fetchAll('orders'), sb.from('settings').select('*').maybeSingle()]);
   if (b.error) throw b.error;
   businesses = b.data; orders = o; currency = s.data?.currency || '£'; costAlert = num(s.data?.cost_alert_pct) || 50;
-  if (isAdmin()) { expenses = await fetchAll('expenses'); const p = await sb.from('profiles').select('*').order('created_at'); profiles = p.data || [] }
+  const safe = async (t, o) => { try { return await fetchAll(t, o) } catch (e) { return [] } };
+  if (isAdmin()) { expenses = await fetchAll('expenses'); const p = await sb.from('profiles').select('*').order('created_at'); profiles = p.data || []; goals = await safe('goals', 'month') }
+  if (isAdmin() || role() === 'partner') payments = await safe('payments');
+  if (isAdmin() || role() === 'staff') purchases = await safe('purchases');
 }
 let reloadT = null, subscribed = false;
 function subscribe() {
   if (subscribed) return; subscribed = true;
-  sb.channel('crm').on('postgres_changes', { event: '*', schema: 'public', table: 'orders' }, soon).on('postgres_changes', { event: '*', schema: 'public', table: 'expenses' }, soon).subscribe();
+  sb.channel('crm').on('postgres_changes', { event: '*', schema: 'public', table: 'orders' }, soon).on('postgres_changes', { event: '*', schema: 'public', table: 'expenses' }, soon).on('postgres_changes', { event: '*', schema: 'public', table: 'payments' }, soon).on('postgres_changes', { event: '*', schema: 'public', table: 'purchases' }, soon).subscribe();
 }
 function soon() { clearTimeout(reloadT); reloadT = setTimeout(async () => { await loadAll(); rerender() }, 400) }
 const rerender = () => { const a = document.activeElement; if (a?.closest?.('form') || a?.matches?.('input,select')) return; render() };
@@ -131,6 +139,8 @@ function buildDemo() {
 
 /* ---------------- views ---------------- */
 function views() {
+  if (role() === 'florist') return [['today', 'Заказы на сегодня']];
+  if (role() === 'staff') return [['today', 'Сегодня'], ...visibleBiz().map(b => [b.id, b.name]), ['reminders', 'Напоминания']];
   if (!isAdmin()) return [...visibleBiz().map(b => [b.id, b.name]), ['reminders', 'Напоминания']];
   return [['dashboard', 'Дашборд'], ...businesses.map(b => [b.id, b.name]), ['clients', 'Клиенты'], ['reminders', 'Напоминания'], ['settings', 'Настройки']];
 }
@@ -138,14 +148,14 @@ const view = () => { const h = location.hash.slice(1), v = views(); return v.som
 
 function render() {
   const app = $('app');
-  $('who').innerHTML = me ? `<span>${esc(me.email)}${isAdmin() ? ' · суперадмин' : ''}</span><button id="logout">Выйти</button>` : '';
+  $('who').innerHTML = me ? `<span>${esc(me.email)}${({ admin: ' · суперадмин', staff: ' · администратор', florist: ' · флорист' })[role()] || ''}</span><button id="logout">Выйти</button>` : '';
   if (!sb) { app.innerHTML = `<div class="banner">Не заданы VITE_SUPABASE_URL и VITE_SUPABASE_ANON_KEY. Смотрите README.</div>`; return }
   if (!me) { $('nav').innerHTML = ''; app.innerHTML = loginView(); return }
   const v = view();
   if (!v) { $('nav').innerHTML = ''; app.innerHTML = `<div class="login"><h1>Почти готово</h1><p class="sub">Ваш аккаунт ещё не привязан к магазину. Попросите администратора привязать его в настройках.</p></div>`; return }
   $('nav').innerHTML = views().map(([k, t]) => `<a href="#${esc(k)}" class="${k === v ? 'on' : ''}">${esc(t)}</a>`).join('');
   const b = BIZ(v), sy = scrollY;
-  app.innerHTML = banner() + (v === 'settings' || v === 'reminders' ? '' : periodBar()) + (v === 'dashboard' ? dash() : v === 'settings' ? settingsView() : v === 'clients' ? clientsView() : v === 'reminders' ? remindersView() : b?.is_own ? ownView(b) : partnerView(b));
+  app.innerHTML = banner() + (v === 'settings' || v === 'reminders' || v === 'today' ? '' : periodBar()) + (v === 'dashboard' ? dash() : v === 'settings' ? settingsView() : v === 'clients' ? clientsView() : v === 'reminders' ? remindersView() : v === 'today' ? todayView() : b?.is_own ? ownView(b) : partnerView(b));
   drawCharts();
   const f = $('oform'); if (f) { preview(f); f.addEventListener('input', () => preview(f)) }
   scrollTo(0, sy);
@@ -235,13 +245,14 @@ function dash() {
     ${kpi('Заказов в день', (n / Math.max(1, days)).toFixed(1).replace('.', ','), '', `<small>за ${days} дн.</small>`)}
     ${kpi('С доставкой', (n ? Math.round(T('deliveries') / n * 100) : 0) + '%', '', `<small>доставка всего ${money(T('del'))}</small>`)}
   </div>
+  ${goalBlock(r)}
   ${chartBox('ch-main', businesses)}
   <h2>Сводка по магазинам</h2>
   <div class="scroll"><table><thead><tr><th>Магазин</th><th class="n">Заказов</th><th class="n">Оборот</th><th class="n">Ср. чек</th><th class="n">Кост</th><th class="n">Доставка</th><th class="n">Прибыль</th><th class="n">Ваша доля</th><th class="n">Изм.</th><th class="n">Расчёт</th></tr></thead><tbody>
   ${rows.map(([b, s], i) => `<tr><td><a href="#${esc(b.id)}"><span class="dot" style="background:${colorOf(b.id)}"></span>${esc(b.name)}</a></td><td class="n">${s.n}</td><td class="n">${money(s.total)}</td><td class="n">${money(s.n ? s.total / s.n : 0)}</td><td class="n">${money(s.cost)}</td><td class="n">${money(s.del)}</td><td class="n">${money(s.profit)}</td><td class="n">${money(s.mine)}${b.is_own && s.exp ? `<br><span class="note">после расходов ${money(s.exp)}</span>` : ''}</td><td class="n">${prev && prev[i][1].mine ? delta(s.mine, prev[i][1].mine).replace(' ' + cmpText(), '') : '—'}</td><td class="n">${b.is_own ? '—' : settleText(s.settle, b)}</td></tr>`).join('')}
   <tr class="tot"><td>Итого</td><td class="n">${n}</td><td class="n">${money(rev)}</td><td class="n">${money(n ? rev / n : 0)}</td><td class="n">${money(T('cost'))}</td><td class="n">${money(T('del'))}</td><td class="n">${money(T('profit'))}</td><td class="n">${money(mine)}</td><td></td><td></td></tr>
   </tbody></table></div>
-  ${stats(rows, rev, os)}${analytics(os, pr)}`;
+  ${partnerRating(r, pr)}${stats(rows, rev, os)}${analytics(os, pr)}${sourcesBlock(os)}${deliveryBlock(os)}`;
 }
 function bar(color, name, v, max, txt) { return `<div class="hb"><div class="hbl"><span>${color ? `<span class="dot" style="background:${color}"></span>` : ''}${esc(name)}</span><b>${txt}</b></div><div class="hbt"><div style="background:${color || 'var(--accent)'};width:${max ? Math.max(0, v / max * 100) : 0}%"></div></div></div>` }
 function weekdays(os) {
@@ -341,6 +352,103 @@ function remindersView() {
   </tbody></table></div>` : `<p class="empty">На ближайшие ${remDays} дней напоминаний нет. Чтобы они появлялись, указывайте в заказах повод «День рождения» или «Годовщина» и дату повода.</p>`}`;
 }
 
+
+/* ---------- 7. цель на месяц ---------- */
+function goalBlock(r) {
+  const td = today(), m = (P.kind === 'month' ? r[0] : td).slice(0, 7), g = goals.find(x => x.month === m) || { profit: 0, revenue: 0 };
+  const f = m + '-01', y = +m.slice(0, 4), mo = +m.slice(5, 7), t = ds(new Date(y, mo, 0)), dim = daysBetween(f, t);
+  const el = td < f ? 0 : td > t ? dim : daysBetween(f, td);
+  const rows = businesses.map(b => sumPeriod(D().orders, b, f, t, D().expenses)), mine = rows.reduce((a, x) => a + x.mine, 0), rev = rows.reduce((a, x) => a + x.total, 0);
+  // прогноз: заказы — по темпу, расходы — уже учтены за весь месяц
+  const exp = rows.reduce((a, x) => a + x.exp, 0), fMine = el ? (mine + exp) / el * dim - exp : 0, fRev = el ? rev / el * dim : 0;
+  const line = (name, val, goal, fc) => `<div class="hb"><div class="hbl"><span>${name}: <b>${money(val)}</b>${goal ? ` из ${money(goal)}` : ''}</span><b>${goal ? Math.round(val / goal * 100) + '%' : ''}</b></div><div class="hbt"><div style="background:var(--accent);width:${goal ? Math.min(100, val / goal * 100) : 0}%"></div></div><p class="note">Прогноз к концу месяца: ${money(fc)}${goal ? (fc >= goal ? ' — цель будет выполнена' : `, не хватит ${money(goal - fc)}`) : ''}</p></div>`;
+  return `<div class="goal"><div class="chead"><b>Цель на ${MONTHS[mo - 1].toLowerCase()} ${y}</b><span class="note">прошло ${el} из ${dim} дн.</span>
+  <form id="gform" class="ginline" data-m="${m}"><label>Прибыль<input name="profit" inputmode="decimal" value="${g.profit || ''}" placeholder="цель"></label><label>Оборот<input name="revenue" inputmode="decimal" value="${g.revenue || ''}" placeholder="цель"></label><button class="b ghost sm" type="submit">Сохранить цель</button></form></div>
+  <div class="kpis wide">${line('Ваша прибыль', mine, num(g.profit), fMine)}${line('Оборот', rev, num(g.revenue), fRev)}</div></div>`;
+}
+/* ---------- 5. рейтинг партнёров ---------- */
+function partnerRating(r, pr) {
+  const ps = businesses.filter(b => !b.is_own); if (!ps.length) return '';
+  const rows = ps.map(b => { const s = sumR(b, r), p = pr ? sumR(b, pr) : null; return { b, s, p, ppo: s.n ? s.mine / s.n : 0 } }).sort((a, b) => b.s.mine - a.s.mine);
+  const all = rows.reduce((a, x) => a + Math.max(0, x.s.mine), 0);
+  return `<h2>Рейтинг партнёров</h2><div class="scroll"><table><thead><tr><th>#</th><th>Партнёр</th><th class="n">Ваша прибыль</th><th class="n">Доля среди партнёров</th><th class="n">Ваша прибыль с заказа</th><th class="n">Средний чек</th><th class="n">Заказов</th><th class="n">Рост</th></tr></thead><tbody>
+  ${rows.map((x, i) => `<tr><td>${i + 1}</td><td><a href="#${esc(x.b.id)}"><span class="dot" style="background:${colorOf(x.b.id)}"></span>${esc(x.b.name)}</a> <span class="note">${100 - num(x.b.partner_pct)}% ваши</span></td><td class="n"><b>${money(x.s.mine)}</b></td><td class="n">${all && x.s.mine > 0 ? Math.round(x.s.mine / all * 100) + '%' : '—'}</td><td class="n">${money(x.ppo)}</td><td class="n">${money(x.s.n ? x.s.total / x.s.n : 0)}</td><td class="n">${x.s.n}</td><td class="n">${x.p && x.p.mine ? delta(x.s.mine, x.p.mine).replace(' ' + cmpText(), '') : '—'}</td></tr>`).join('')}
+  </tbody></table></div>`;
+}
+/* ---------- 8. источники ---------- */
+function sourcesBlock(os) {
+  const g = groupBy(os, o => o.source), mx = Math.max(1, ...g.map(([, x]) => x.mine));
+  if (g.length === 1 && !g[0][0]) return `<h2>Источники заказов</h2><p class="note">Пока ни у одного заказа нет источника. Выбирайте его в форме заказа (Instagram, WhatsApp, сайт…), и здесь появится прибыль по каналам.</p>`;
+  return `<h2>Источники заказов</h2><div class="kpis wide"><div class="kpi"><span>Ваша прибыль по каналам</span>${g.map(([k, x]) => bar('var(--s2)', srcName(k) + ' · ' + x.n + ' зак. · ср. ' + fmt(x.t / x.n, currency), x.mine, mx, money(x.mine))).join('')}</div></div>`;
+}
+/* ---------- 9. доставка по районам ---------- */
+function deliveryBlock(os) {
+  const del = os.filter(o => num(o.delivery) > 0), g = {};
+  for (const o of del) { const k = outward(o.postcode) || '—'; const b = BIZ(o.business_id); const c = b ? calcOrder(o, b) : null; const x = g[k] = g[k] || { n: 0, d: 0, t: 0, p: 0 }; x.n++; x.d += num(o.delivery); x.t += num(o.total); x.p += c ? c.profit + c.del : 0 }
+  const rows = Object.entries(g).sort((a, b) => b[1].n - a[1].n), D_ = del.reduce((a, o) => a + num(o.delivery), 0), P_ = rows.reduce((a, [, x]) => a + x.p, 0);
+  if (!del.length) return '';
+  return `<h2>Доставка</h2><div class="kpis">${kpi('Доставок', del.length, '', `<small>${os.length ? Math.round(del.length / os.length * 100) : 0}% заказов</small>`)}${kpi('Стоимость доставок', money(D_), '', `<small>в среднем ${money(D_ / del.length)}</small>`)}${kpi('Доставка съедает', (P_ ? Math.round(D_ / P_ * 100) : 0) + '%', '', '<small>прибыли до доставки</small>')}</div>
+  ${rows.length > 1 || rows[0][0] !== '—' ? `<div class="scroll"><table><thead><tr><th>Район (индекс)</th><th class="n">Доставок</th><th class="n">Ср. доставка</th><th class="n">Ср. чек</th><th class="n">Доставка от прибыли</th></tr></thead><tbody>${rows.slice(0, 15).map(([k, x]) => `<tr><td>${k === '—' ? '<span class="note">индекс не указан</span>' : esc(k)}</td><td class="n">${x.n}</td><td class="n">${money(x.d / x.n)}</td><td class="n">${money(x.t / x.n)}</td><td class="n">${x.p ? Math.round(x.d / x.p * 100) : 0}%</td></tr>`).join('')}</tbody></table></div>` : '<p class="note">Указывайте почтовый индекс в заказах с доставкой, и здесь появится разбивка по районам Лондона.</p>'}`;
+}
+/* ---------- 6. взаиморасчёты ---------- */
+function balanceOf(b, upTo = today()) {
+  let settle = 0; for (const o of D().orders) if (o.business_id === b.id && dOf(o) <= upTo) settle += calcOrder(o, b).settle;
+  let paid = 0; for (const x of payments) if (x.business_id === b.id && String(x.date) <= upTo) paid += x.direction === 'to_coral' ? num(x.amount) : -num(x.amount);
+  return { settle, paid, bal: settle - paid };
+}
+function settlementBlock(b) {
+  const { settle, paid, bal } = balanceOf(b), ps = payments.filter(x => x.business_id === b.id).sort((x, y) => String(y.date).localeCompare(String(x.date)));
+  const dd = d => String(d).slice(8, 10) + '.' + String(d).slice(5, 7) + '.' + String(d).slice(2, 4);
+  return `<h2>Взаиморасчёты за всё время</h2><div class="kpis">${kpi('Начислено по заказам', settleText(settle, b))}${kpi('Выплачено', paid >= 0 ? `${esc(b.name)} → Coral ${money(paid)}` : `Coral → ${esc(b.name)} ${money(-paid)}`)}${kpi('Остаток долга', settleText(bal, b), '', '<small>на сегодня</small>', true)}</div>
+  <div class="grid2">${isAdmin() ? `<form class="card" id="payform" data-biz="${esc(b.id)}"><h3>Записать выплату</h3><div class="two"><label>Дата<input type="date" name="date" value="${today()}" required></label><label>Сумма<input name="amount" inputmode="decimal" required></label></div>
+  <label>Кто кому<select name="direction"><option value="to_coral">${esc(b.name)} → Coral</option><option value="to_partner">Coral → ${esc(b.name)}</option></select></label><label>Заметка<input name="note" placeholder="например, за ноябрь"></label>
+  <button class="b" type="submit">Записать</button><p class="note" id="payerr"></p></form>` : '<div></div>'}
+  <div>${ps.length ? `<div class="scroll"><table><thead><tr><th>Дата</th><th>Кто кому</th><th>Заметка</th><th class="n">Сумма</th>${isAdmin() ? '<th></th>' : ''}</tr></thead><tbody>${ps.map(x => `<tr><td>${dd(x.date)}</td><td>${x.direction === 'to_coral' ? esc(b.name) + ' → Coral' : 'Coral → ' + esc(b.name)}</td><td>${esc(x.note)}</td><td class="n">${money(num(x.amount))}</td>${isAdmin() ? `<td class="n"><button class="b ghost sm" data-act="paydel" data-id="${esc(x.id)}" aria-label="Удалить выплату">✕</button></td>` : ''}</tr>`).join('')}</tbody></table></div>` : '<p class="empty">Выплат пока не записано.</p>'}
+  <button class="b ghost" data-act="act" data-biz="${esc(b.id)}">Акт сверки за период (печать / PDF)</button></div></div>`;
+}
+function printAct(b) {
+  const r = range(), s = sumR(b, r), os = D().orders.filter(o => o.business_id === b.id && inR(o, r)).sort((x, y) => dOf(x).localeCompare(dOf(y)));
+  const ps = payments.filter(x => x.business_id === b.id && String(x.date) >= r[0] && String(x.date) <= r[1]);
+  const open_ = balanceOf(b, addDays(r[0], -1)).bal, close_ = balanceOf(b, r[1]).bal, f = v => esc(fmt(v, currency)), pp = num(b.partner_pct);
+  const side = v => Math.abs(v) < .5 ? '0' : v > 0 ? `${esc(b.name)} должен Coral ${f(v)}` : `Coral должен ${esc(b.name)} ${f(-v)}`;
+  const w = window.open('', '_blank'); if (!w) return;
+  w.document.write(`<!DOCTYPE html><html lang="ru"><head><meta charset="utf-8"><title>Акт сверки ${esc(b.name)} ${esc(label())}</title><style>body{font:13px/1.45 system-ui,sans-serif;margin:32px;color:#111}h1{font-size:20px;margin:0 0 4px}table{width:100%;border-collapse:collapse;margin:12px 0}th,td{border-bottom:1px solid #ddd;padding:5px 6px;text-align:left}td.n,th.n{text-align:right}.tot td{font-weight:700}.sig{display:flex;gap:60px;margin-top:40px}.sig div{flex:1;border-top:1px solid #000;padding-top:4px}</style></head><body>
+  <h1>Акт сверки взаиморасчётов</h1><p>Coral Flowers и ${esc(b.name)} · период: ${esc(label())} · деление прибыли ${pp}% / ${100 - pp}%</p>
+  <p><b>Сальдо на начало периода:</b> ${side(open_)}</p>
+  <table><thead><tr><th>Дата</th><th>Клиент</th><th class="n">Total</th><th class="n">Кост</th><th class="n">Доставка</th><th class="n">Прибыль</th><th class="n">Доля Coral</th><th class="n">К расчёту</th></tr></thead><tbody>
+  ${os.map(o => { const c = calcOrder(o, b); return `<tr><td>${esc(dOf(o))}</td><td>${esc(o.client || '')}</td><td class="n">${f(c.total)}</td><td class="n">${f(c.cost)}</td><td class="n">${f(c.del)}</td><td class="n">${f(c.profit)}</td><td class="n">${f(c.mine)}</td><td class="n">${f(c.settle)}</td></tr>` }).join('')}
+  <tr class="tot"><td>Итого</td><td>${s.n} зак.</td><td class="n">${f(s.total)}</td><td class="n">${f(s.cost)}</td><td class="n">${f(s.del)}</td><td class="n">${f(s.profit)}</td><td class="n">${f(s.mine)}</td><td class="n">${f(s.settle)}</td></tr></tbody></table>
+  ${ps.length ? `<p><b>Выплаты за период:</b></p><table><tbody>${ps.map(x => `<tr><td>${esc(String(x.date))}</td><td>${x.direction === 'to_coral' ? esc(b.name) + ' → Coral' : 'Coral → ' + esc(b.name)}</td><td>${esc(x.note || '')}</td><td class="n">${f(num(x.amount))}</td></tr>`).join('')}</tbody></table>` : '<p>Выплат за период не было.</p>'}
+  <p><b>Сальдо на конец периода:</b> ${side(close_)}</p>
+  <div class="sig"><div>Coral Flowers</div><div>${esc(b.name)}</div></div><script>setTimeout(()=>print(),300)<\/script></body></html>`);
+  w.document.close();
+}
+/* ---------- 10. закупки на рынке ---------- */
+function purchasesBlock(b) {
+  const r = range(), ps = purchases.filter(x => x.business_id === b.id && String(x.date) >= r[0] && String(x.date) <= r[1]).sort((x, y) => String(y.date).localeCompare(String(x.date)));
+  const os = D().orders.filter(o => o.business_id === b.id && inR(o, r)), byDay = {};
+  for (const o of os) { const d = dOf(o); byDay[d] = byDay[d] || { rev: 0, cost: 0, del: 0, buy: 0 }; byDay[d].rev += num(o.total); byDay[d].cost += num(o.cost); byDay[d].del += num(o.delivery) }
+  for (const x of ps) { const d = String(x.date); byDay[d] = byDay[d] || { rev: 0, cost: 0, del: 0, buy: 0 }; byDay[d].buy += num(x.amount) }
+  const days = Object.entries(byDay).sort((a, b) => b[0].localeCompare(a[0])), T = f => days.reduce((a, [, x]) => a + x[f], 0);
+  const realM = T('rev') - T('buy') - T('del'), dd = d => String(d).slice(8, 10) + '.' + String(d).slice(5, 7);
+  return `<h2>Закупки на рынке и реальная маржа</h2><p class="sub">Сколько реально потрачено на рынке против выручки. Кост в заказах — оценка, закупка — факт.</p>
+  ${seeMoney() ? `<div class="kpis">${kpi('Закуплено на рынке', money(T('buy')))}${kpi('Кост по заказам', money(T('cost')), '', `<small>${T('buy') ? 'разница ' + money(T('buy') - T('cost')) : 'внесите закупки'}</small>`)}${kpi('Реальная маржа', money(realM), '', `<small>выручка − закупки − доставка, ${T('rev') ? Math.round(realM / T('rev') * 100) : 0}%</small>`, true)}</div>` : ''}
+  <div class="grid2"><form class="card" id="purform" data-biz="${esc(b.id)}"><h3>Внести закупку</h3><div class="two"><label>Дата<input type="date" name="date" value="${today()}" required></label><label>Сумма<input name="amount" inputmode="decimal" required></label></div>
+  <label>Заметка<input name="note" placeholder="розы, эвкалипт…"></label><button class="b" type="submit">Добавить</button><p class="note" id="purerr"></p></form>
+  <div>${days.length ? `<div class="scroll"><table><thead><tr><th>День</th>${seeMoney() ? '<th class="n">Выручка</th>' : ''}<th class="n">Закупка</th>${seeMoney() ? '<th class="n">Маржа дня</th>' : ''}</tr></thead><tbody>${days.slice(0, 31).map(([d, x]) => `<tr><td>${dd(d)} ${WD[(pd(d).getDay() + 6) % 7]}</td>${seeMoney() ? `<td class="n">${money(x.rev)}</td>` : ''}<td class="n">${x.buy ? money(x.buy) : '—'}</td>${seeMoney() ? `<td class="n ${x.rev - x.buy - x.del < 0 ? 'down' : ''}">${money(x.rev - x.buy - x.del)}</td>` : ''}</tr>`).join('')}</tbody></table></div>` : '<p class="empty">Нет данных за период.</p>'}
+  ${ps.length ? `<details><summary>Закупки периода (${ps.length})</summary><table><tbody>${ps.map(x => `<tr><td>${dd(x.date)}</td><td>${esc(x.note)}</td><td class="n">${money(num(x.amount))}</td><td class="n"><button class="b ghost sm" data-act="purdel" data-id="${esc(x.id)}" aria-label="Удалить закупку">✕</button></td></tr>`).join('')}</tbody></table></details>` : ''}</div></div>`;
+}
+/* ---------- 12. флорист: заказы на сегодня ---------- */
+function todayView() {
+  const td = today(), tm = addDays(td, 1), vis = new Set(visibleBiz().map(b => b.id));
+  const os = D().orders.filter(o => vis.has(o.business_id) && (dOf(o) === td || dOf(o) === tm || (o.status && o.status !== 'done' && dOf(o) < td))).sort((a, b) => dOf(a).localeCompare(dOf(b)));
+  const card = o => `<div class="tcard ${o.status === 'done' ? 'muted' : ''}"><div class="row2"><b>${esc(o.client || 'Без имени')}</b><span class="pill">${ST[o.status] || 'Новый'}</span></div>
+  <p class="note">${dOf(o) === td ? 'Сегодня' : dOf(o) === tm ? 'Завтра' : 'Просрочен: ' + esc(dOf(o))}${o.occasion ? ' · ' + esc(occName(o.occasion)) : ''}${o.category ? ' · ' + esc(catName(o.category)) : ''}${o.recipient ? ' · для: ' + esc(o.recipient) : ''}${num(o.delivery) > 0 ? ' · доставка' + (o.postcode ? ' ' + esc(o.postcode) : '') : ''}</p>
+  ${o.note ? `<p>${esc(o.note)}</p>` : ''}<div class="row-btns">${o.status !== 'work' && o.status !== 'done' ? `<button class="b ghost sm" data-act="st" data-st="work" data-id="${esc(o.id)}">Взять в работу</button>` : ''}${o.status !== 'done' ? `<button class="b acc sm" data-act="st" data-st="done" data-id="${esc(o.id)}">Готово ✓</button>` : ''}</div></div>`;
+  return `<h1>Заказы на сегодня и завтра</h1><p class="sub">${os.filter(o => o.status !== 'done').length} в работе. Отмечайте статус, администратор и владелец видят его сразу.</p>
+  ${os.length ? `<div class="tgrid">${os.map(card).join('')}</div>` : '<p class="empty">На сегодня и завтра заказов нет.</p>'}`;
+}
+
 /* ---------- orders ---------- */
 function orderForm(b) {
   const o = editId ? D().orders.find(x => x.id === editId) : null;
@@ -356,6 +464,7 @@ function orderForm(b) {
     : `<div class="two"><label>Доставку делал<select name="delivered_by">${opt('delivered_by', [['coral', 'Coral'], ['partner', b.name], ['none', 'Без доставки']], b.delivered_by_default)}</select></label>
   <label>Деньги получил<select name="paid_to">${opt('paid_to', [['partner', b.name], ['coral', 'Coral']], b.paid_to_default)}</select></label></div>`}
   <div class="two"><label>Повод<select name="occasion"><option value="">—</option>${opt('occasion', OCCASIONS, '')}</select></label><label>Категория букета<select name="category"><option value="">—</option>${opt('category', CATEGORIES, '')}</select></label></div>
+  <div class="two"><label>Источник<select name="source"><option value="">—</option>${opt('source', SOURCES, '')}</select></label><label>Индекс доставки<input name="postcode" value="${val('postcode')}" placeholder="SW1A 1AA"></label></div>
   <div class="two"><label>Дата повода (для напоминания)<input type="date" name="event_date" value="${val('event_date')}"></label><label>Получатель<input name="recipient" value="${val('recipient')}" placeholder="мама, жена…"></label></div>
   <label>Заметка<input name="note" value="${val('note')}"></label><div class="preview" id="pv"></div>
   <div class="row-btns"><button class="b acc" type="submit">${o ? 'Сохранить' : 'Добавить заказ'}</button>
@@ -366,7 +475,7 @@ function filteredOrders(b) {
   const list = D().orders.filter(o => o.business_id === b.id && inR(o, r)
     && (!qq || [o.client, o.note, o.phone, o.total].join(' ').toLowerCase().includes(qq))
     && (!F.status || o.status === F.status) && (!F.deliv || o.delivered_by === F.deliv) && (!F.paid || o.paid_to === F.paid)
-    && (!F.flag || String(o.note || '').includes('⚠')) && (!F.occ || occOf(o) === F.occ) && (!F.cat || (o.category || '') === F.cat) && (!F.hi || hiCost(o)));
+    && (!F.flag || String(o.note || '').includes('⚠')) && (!F.occ || occOf(o) === F.occ) && (!F.cat || (o.category || '') === F.cat) && (!F.hi || hiCost(o)) && (!F.src || (o.source || '') === F.src));
   const key = { date: o => dOf(o), client: o => String(o.client || '').toLowerCase(), total: o => num(o.total), cost: o => num(o.cost), del: o => num(o.delivery), profit: o => calcOrder(o, b).profit, mine: o => calcOrder(o, b).mine }[F.sort] || (o => dOf(o));
   return list.sort((x, y) => { const a = key(x), c = key(y); return (a > c ? 1 : a < c ? -1 : 0) * F.dir });
 }
@@ -378,13 +487,13 @@ function orderTable(b) {
   return `<div class="filters"><input class="search" id="fq" type="search" placeholder="Поиск: клиент, телефон, заметка, сумма" value="${esc(F.q)}">
   ${b.is_own ? sel('fstatus', F.status, [['', 'Все статусы'], ['new', 'Новые'], ['work', 'В работе'], ['done', 'Выполненные']])
     : sel('fdeliv', F.deliv, [['', 'Любая доставка'], ['coral', 'Доставлял Coral'], ['partner', 'Доставлял партнёр'], ['none', 'Без доставки']]) + sel('fpaid', F.paid, [['', 'Деньги у кого угодно'], ['partner', 'Деньги у партнёра'], ['coral', 'Деньги у Coral']])}
-  ${sel('focc', F.occ, [['', 'Любой повод'], ...OCCASIONS])}${sel('fcat', F.cat, [['', 'Любая категория'], ...CATEGORIES])}
+  ${sel('focc', F.occ, [['', 'Любой повод'], ...OCCASIONS])}${sel('fcat', F.cat, [['', 'Любая категория'], ...CATEGORIES])}${sel('fsrc', F.src || '', [['', 'Любой источник'], ...SOURCES])}
   <label class="chk"><input type="checkbox" id="fhi" ${F.hi ? 'checked' : ''}> Кост &gt; ${costAlert}%</label>
   ${flagged ? `<label class="chk"><input type="checkbox" id="fflag" ${F.flag ? 'checked' : ''}> Только с ⚠</label>` : ''}
   <button class="b ghost sm" data-act="csv" data-biz="${esc(b.id)}">Скачать CSV</button></div>
-  <p class="note">Найдено ${os.length} зак. на ${money(sumT)}, прибыль ${money(sumP)}</p>
-  ${os.length ? `<div class="scroll"><table class="stack"><thead><tr>${th('date', 'Дата')}${th('client', 'Клиент')}${th('total', 'Total', 1)}${th('cost', 'Кост', 1)}${th('del', 'Доставка', 1)}${th('profit', 'Прибыль', 1)}${b.is_own ? '<th class="n">Статус</th>' : th('mine', 'Доля Coral', 1)}</tr></thead><tbody>
-  ${shown.map(o => { const c = calcOrder(o, b), d = dOf(o); const hc = hiCost(o), oc = occOf(o); return `<tr class="row${editId === o.id ? ' sel' : ''}${hc ? ' warn' : ''}" data-id="${esc(o.id)}" tabindex="0"><td>${esc(d.slice(8, 10) + '.' + d.slice(5, 7) + '.' + d.slice(2, 4))}</td><td>${esc(o.client) || '—'}${oc || o.category ? `<br><span class="tags">${oc ? `<span class="pill">${esc(occName(oc))}</span>` : ''}${o.category ? `<span class="pill">${esc(catName(o.category))}</span>` : ''}</span>` : ''}${o.note ? `<br><span class="note">${esc(String(o.note).slice(0, 80))}</span>` : ''}</td><td class="n">${money(c.total)}</td><td class="n">${money(c.cost)}${hc ? `<br><span class="down note">⚠ ${Math.round(c.cost / c.total * 100)}%</span>` : ''}</td><td class="n">${money(c.del)}</td><td class="n">${money(c.profit)}</td><td class="n">${b.is_own ? `<span class="pill">${ST[o.status] || '—'}</span>` : money(c.mine)}</td></tr>` }).join('')}
+  <p class="note">Найдено ${os.length} зак. на ${money(sumT)}${seeMoney() ? `, прибыль ${money(sumP)}` : ''}</p>
+  ${os.length ? `<div class="scroll"><table class="stack"><thead><tr>${th('date', 'Дата')}${th('client', 'Клиент')}${th('total', 'Total', 1)}${th('cost', 'Кост', 1)}${th('del', 'Доставка', 1)}${seeMoney() ? th('profit', 'Прибыль', 1) : ''}${b.is_own ? '<th class="n">Статус</th>' : th('mine', 'Доля Coral', 1)}</tr></thead><tbody>
+  ${shown.map(o => { const c = calcOrder(o, b), d = dOf(o); const hc = hiCost(o), oc = occOf(o); return `<tr class="row${editId === o.id ? ' sel' : ''}${hc ? ' warn' : ''}" data-id="${esc(o.id)}" tabindex="0"><td>${esc(d.slice(8, 10) + '.' + d.slice(5, 7) + '.' + d.slice(2, 4))}</td><td>${esc(o.client) || '—'}${oc || o.category ? `<br><span class="tags">${oc ? `<span class="pill">${esc(occName(oc))}</span>` : ''}${o.category ? `<span class="pill">${esc(catName(o.category))}</span>` : ''}</span>` : ''}${o.note ? `<br><span class="note">${esc(String(o.note).slice(0, 80))}</span>` : ''}</td><td class="n">${money(c.total)}</td><td class="n">${money(c.cost)}${hc ? `<br><span class="down note">⚠ ${Math.round(c.cost / c.total * 100)}%</span>` : ''}</td><td class="n">${money(c.del)}</td>${seeMoney() ? `<td class="n">${money(c.profit)}</td>` : ''}<td class="n">${b.is_own ? `<span class="pill">${ST[o.status] || '—'}</span>` : money(c.mine)}</td></tr>` }).join('')}
   </tbody></table></div>${os.length > F.limit ? `<button class="b ghost" data-act="more">Показать ещё (${os.length - F.limit})</button>` : ''}<p class="note">Нажмите на заказ, чтобы изменить его.</p>` : `<p class="empty">Заказов не найдено.</p>`}`;
 }
 function bizKpis(b, s, p) {
@@ -400,14 +509,15 @@ function ownView(b) {
   const months = [...new Set(D().expenses.filter(e => e.business_id === b.id && e.month >= r[0].slice(0, 7) && e.month <= r[1].slice(0, 7)).map(e => e.month))];
   const es = D().expenses.filter(e => e.business_id === b.id && months.includes(e.month)).sort((x, y) => x.month.localeCompare(y.month));
   return `<h1>${esc(b.name)} · ${esc(label())}</h1><p class="sub">Свой магазин. Прибыль = total − кост цветов − доставка, затем минус расходы.</p>
-  ${bizKpis(b, s, p)}${chartBox('ch-own', [b], 'Динамика')}
+  ${seeMoney() ? bizKpis(b, s, p) + chartBox('ch-own', [b], 'Динамика') : `<div class="kpis">${kpi('Заказов', s.n, delta(s.n, p?.n))}</div>`}
   <h2>Заказы</h2><div class="grid2"><div>${orderForm(b)}</div><div>${orderTable(b)}</div></div>
-  <h2>Расходы</h2><div class="grid2"><form class="card" id="eform" data-biz="${esc(b.id)}"><h3>Добавить расход</h3>
+  ${purchasesBlock(b)}
+  ${seeMoney() ? `<h2>Расходы</h2><div class="grid2"><form class="card" id="eform" data-biz="${esc(b.id)}"><h3>Добавить расход</h3>
   <label>Месяц<input type="month" name="month" value="${r[1].slice(0, 7)}" required></label>
   <label>Статья<select name="category">${COSTCATS.map(c => `<option>${c}</option>`).join('')}</select></label>
   <div class="two"><label>Сумма<input name="amount" inputmode="decimal" required></label><label>Заметка<input name="note"></label></div>
   <button class="b" type="submit">Добавить</button><p class="note" id="eerr"></p></form>
-  <div>${es.length ? `<div class="scroll"><table><thead><tr><th>Месяц</th><th>Статья</th><th>Заметка</th><th class="n">Сумма</th><th></th></tr></thead><tbody>${es.map(e => `<tr><td>${esc(MSHORT[+e.month.slice(5, 7) - 1] + ' ' + e.month.slice(0, 4))}</td><td>${esc(e.category)}</td><td>${esc(e.note)}</td><td class="n">${money(num(e.amount))}</td><td class="n"><button class="b ghost sm" data-act="edel" data-id="${esc(e.id)}" aria-label="Удалить расход">✕</button></td></tr>`).join('')}<tr class="tot"><td>Итого за месяцы периода</td><td></td><td></td><td class="n">${money(es.reduce((a, e) => a + num(e.amount), 0))}</td><td></td></tr></tbody></table></div>` : `<p class="empty">Расходов за месяцы этого периода нет.</p>`}</div></div>`;
+  <div>${es.length ? `<div class="scroll"><table><thead><tr><th>Месяц</th><th>Статья</th><th>Заметка</th><th class="n">Сумма</th><th></th></tr></thead><tbody>${es.map(e => `<tr><td>${esc(MSHORT[+e.month.slice(5, 7) - 1] + ' ' + e.month.slice(0, 4))}</td><td>${esc(e.category)}</td><td>${esc(e.note)}</td><td class="n">${money(num(e.amount))}</td><td class="n"><button class="b ghost sm" data-act="edel" data-id="${esc(e.id)}" aria-label="Удалить расход">✕</button></td></tr>`).join('')}<tr class="tot"><td>Итого за месяцы периода</td><td></td><td></td><td class="n">${money(es.reduce((a, e) => a + num(e.amount), 0))}</td><td></td></tr></tbody></table></div>` : `<p class="empty">Расходов за месяцы этого периода нет.</p>`}</div></div>` : ''}`;
 }
 function partnerView(b) {
   const r = range(), s = sumR(b, r), p = sumR(b, prevRange()), pp = num(b.partner_pct), os = D().orders.filter(o => o.business_id === b.id && inR(o, r));
@@ -417,7 +527,8 @@ function partnerView(b) {
   <button class="b ghost" data-act="copy" data-biz="${esc(b.id)}">Скопировать отчёт</button></div>
   ${chartBox('ch-p', [b], 'Динамика')}
   <div class="kpis wide">${weekdays(os)}${checkSizes(os)}${topClients(os, 5)}</div>
-  <h2>Заказы</h2><div class="grid2"><div>${orderForm(b)}</div><div>${orderTable(b)}</div></div>`;
+  <h2>Заказы</h2><div class="grid2"><div>${orderForm(b)}</div><div>${orderTable(b)}</div></div>
+  ${settlementBlock(b)}`;
 }
 function reportText(b) {
   const s = sumR(b, range()), f = v => fmt(v, currency), pp = num(b.partner_pct);
@@ -475,13 +586,14 @@ function settingsView() {
   <label>Деньги от клиента обычно получает<select name="${b.id}.paid_to_default"><option value="partner" ${b.paid_to_default === 'partner' ? 'selected' : ''}>Партнёр</option><option value="coral" ${b.paid_to_default === 'coral' ? 'selected' : ''}>Coral</option></select></label></div>`).join('')}
   <div class="row-btns"><button class="b acc" type="submit">Сохранить</button></div><p class="note" id="serr"></p></form>
   <h2>Пользователи</h2><p class="sub">Добавьте человека в Supabase (Authentication → Users → Add user), затем выберите здесь его роль и магазин.</p>
-  <div class="scroll"><table><thead><tr><th>Email</th><th>Роль</th><th>Магазин партнёра</th></tr></thead><tbody>
-  ${profiles.map(p => `<tr><td>${esc(p.email)}</td><td><select data-prof="${esc(p.id)}" data-f="role" ${p.id === me.id ? 'disabled' : ''}><option value="partner" ${p.role === 'partner' ? 'selected' : ''}>Партнёр</option><option value="admin" ${p.role === 'admin' ? 'selected' : ''}>Суперадмин</option></select></td>
-  <td><select data-prof="${esc(p.id)}" data-f="business_id"><option value="">—</option>${partners.map(b => `<option value="${esc(b.id)}" ${p.business_id === b.id ? 'selected' : ''}>${esc(b.name)}</option>`).join('')}</select></td></tr>`).join('')}
+  <div class="scroll"><table><thead><tr><th>Email</th><th>Роль</th><th>Магазин</th></tr></thead><tbody>
+  ${profiles.map(p => `<tr><td>${esc(p.email)}</td><td><select data-prof="${esc(p.id)}" data-f="role" ${p.id === me.id ? 'disabled' : ''}><option value="partner" ${p.role === 'partner' ? 'selected' : ''}>Партнёр</option><option value="staff" ${p.role === 'staff' ? 'selected' : ''}>Администратор Coral</option><option value="florist" ${p.role === 'florist' ? 'selected' : ''}>Флорист Coral</option><option value="admin" ${p.role === 'admin' ? 'selected' : ''}>Суперадмин</option></select></td>
+  <td><select data-prof="${esc(p.id)}" data-f="business_id"><option value="">—</option>${businesses.map(b => `<option value="${esc(b.id)}" ${p.business_id === b.id ? 'selected' : ''}>${esc(b.name)}</option>`).join('')}</select></td></tr>`).join('')}
   </tbody></table></div>`;
 }
 function preview(f) {
   const pv = $('pv'); if (!pv) return; const b = BIZ(f.dataset.biz), o = Object.fromEntries(new FormData(f)), c = calcOrder(o, b);
+  if (!seeMoney()) { pv.innerHTML = ''; return }
   pv.innerHTML = `Прибыль: <b>${money(c.profit)}</b>` + (b.is_own ? '' : ` · Coral: <b>${money(c.mine)}</b> · ${esc(b.name)}: <b>${money(c.theirs)}</b>`);
 }
 
@@ -500,12 +612,21 @@ document.addEventListener('submit', async e => {
   if (demo) return;
   if (f.id === 'oform') {
     const b = BIZ(f.dataset.biz);
-    const body = { business_id: b.id, date: fd.date, client: fd.client || '', occasion: fd.occasion || '', category: fd.category || '', event_date: fd.event_date || null, recipient: fd.recipient || '', total: num(fd.total), cost: num(fd.cost), delivery: num(fd.delivery), note: fd.note || '', updated_at: new Date().toISOString() };
+    const body = { business_id: b.id, date: fd.date, client: fd.client || '', occasion: fd.occasion || '', category: fd.category || '', source: fd.source || '', postcode: (fd.postcode || '').toUpperCase().trim(), event_date: fd.event_date || null, recipient: fd.recipient || '', total: num(fd.total), cost: num(fd.cost), delivery: num(fd.delivery), note: fd.note || '', updated_at: new Date().toISOString() };
     if (b.is_own) { body.phone = fd.phone || ''; body.status = fd.status || 'done' } else { body.delivered_by = fd.delivered_by; body.paid_to = fd.paid_to }
     const r = editId ? await sb.from('orders').update(body).eq('id', editId) : await sb.from('orders').insert(body);
     if (r.error) return fail('ferr', r.error);
     editId = null; const [a, z] = range(); if (fd.date && (fd.date < a || fd.date > z)) { P = { kind: P.kind === 'custom' || P.kind === 'all' ? 'month' : P.kind, anchor: fd.date }; store.set('period', P) }
     await loadAll(); render();
+  } else if (f.id === 'gform') {
+    const r = await sb.from('goals').upsert({ month: f.dataset.m, profit: num(fd.profit), revenue: num(fd.revenue) });
+    if (r.error) { alert('Не удалось сохранить цель: ' + r.error.message); return } await loadAll(); render();
+  } else if (f.id === 'payform') {
+    const r = await sb.from('payments').insert({ business_id: f.dataset.biz, date: fd.date, amount: num(fd.amount), direction: fd.direction, note: fd.note || '' });
+    if (r.error) return fail('payerr', r.error); await loadAll(); render();
+  } else if (f.id === 'purform') {
+    const r = await sb.from('purchases').insert({ business_id: f.dataset.biz, date: fd.date, amount: num(fd.amount), note: fd.note || '' });
+    if (r.error) return fail('purerr', r.error); await loadAll(); render();
   } else if (f.id === 'eform') {
     const r = await sb.from('expenses').insert({ business_id: f.dataset.biz, month: fd.month, category: fd.category, amount: num(fd.amount), note: fd.note || '' });
     if (r.error) return fail('eerr', r.error); await loadAll(); render();
@@ -532,7 +653,7 @@ document.addEventListener('change', async e => {
   if (t.id === 'fpaid') { F.paid = t.value; render(); return } if (t.id === 'fflag') { F.flag = t.checked; render(); return }
   if (t.id === 'cbiz') { C.biz = t.value; render(); return }
   if (t.id === 'cst') { C.st = t.value; render(); return }
-  if (t.id === 'focc') { F.occ = t.value; render(); return } if (t.id === 'fcat') { F.cat = t.value; render(); return } if (t.id === 'fhi') { F.hi = t.checked; render(); return }
+  if (t.id === 'fsrc') { F.src = t.value; render(); return } if (t.id === 'focc') { F.occ = t.value; render(); return } if (t.id === 'fcat') { F.cat = t.value; render(); return } if (t.id === 'fhi') { F.hi = t.checked; render(); return }
   if (t.id === 'cmpSel') { cmp = t.value; store.set('cmp', cmp); render(); return }
   if (t.id === 'remDays') { remDays = +t.value; store.set('remDays', remDays); render(); return }
   const s = t.closest('select[data-prof]'); if (!s) return;
@@ -553,6 +674,9 @@ document.addEventListener('click', async e => {
   else if (act === 'demo-off') { demo = false; editId = null; render() }
   else if (act === 'cancel') { editId = null; render() }
   else if (act === 'more') { F.limit += 100; render() }
+  else if (act === 'act') printAct(BIZ(a.dataset.biz));
+  else if (act === 'st') { if (demo) return; const r = await sb.from('orders').update({ status: a.dataset.st }).eq('id', a.dataset.id); if (!r.error) { await loadAll(); render() } }
+  else if (act === 'paydel' || act === 'purdel') { if (demo) return; if (a.dataset.confirm !== '1') { a.dataset.confirm = '1'; a.textContent = 'Удалить?'; return } const r = await sb.from(act === 'paydel' ? 'payments' : 'purchases').delete().eq('id', a.dataset.id); if (!r.error) { await loadAll(); render() } }
   else if (act === 'remdone') { if (demo) return; const r = await sb.from('orders').update({ reminded_year: +a.dataset.y }).eq('id', a.dataset.id); if (r.error) { a.textContent = 'Ошибка'; return } await loadAll(); render() }
   else if (act === 'cmore') { C.limit += 100; render() }
   else if (act === 'csv') {
@@ -574,7 +698,7 @@ document.addEventListener('keydown', e => {
   if (e.key === 'ArrowLeft' && P.kind !== 'all') setP(shifted(P, -1));
   if (e.key === 'ArrowRight' && P.kind !== 'all') setP(shifted(P, 1));
 });
-addEventListener('hashchange', () => { editId = null; F = { ...F, q: '', status: '', deliv: '', paid: '', occ: '', cat: '', hi: false, flag: false, limit: 50 }; render(); scrollTo(0, 0) });
+addEventListener('hashchange', () => { editId = null; F = { ...F, q: '', status: '', deliv: '', paid: '', occ: '', cat: '', src: '', hi: false, flag: false, limit: 50 }; render(); scrollTo(0, 0) });
 
 /* ---------------- start ---------------- */
 async function onSession(session) {
