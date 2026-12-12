@@ -1,31 +1,85 @@
 import './style.css';
 import { createClient } from '@supabase/supabase-js';
-import { num, calcOrder, sumMonth } from './calc.js';
+import { num, calcOrder, sumPeriod, ds, pd, addDays, daysBetween } from './calc.js';
 
 const URL_ = import.meta.env.VITE_SUPABASE_URL, KEY = import.meta.env.VITE_SUPABASE_ANON_KEY;
 const sb = URL_ && KEY ? createClient(URL_, KEY) : null;
 
 const MONTHS = ['Январь','Февраль','Март','Апрель','Май','Июнь','Июль','Август','Сентябрь','Октябрь','Ноябрь','Декабрь'];
+const MGEN = ['января','февраля','марта','апреля','мая','июня','июля','августа','сентября','октября','ноября','декабря'];
 const MSHORT = ['янв','фев','мар','апр','май','июн','июл','авг','сен','окт','ноя','дек'];
+const WD = ['Пн','Вт','Ср','Чт','Пт','Сб','Вс'];
 const PALETTE = ['var(--s1)','var(--s2)','var(--s3)','var(--s4)'];
 const COSTCATS = ['Аренда','Зарплата флориста','Зарплата администратора','Упаковка и расходники','Реклама','Другое'];
+const KINDS = [['day','День'],['week','Неделя'],['month','Месяц'],['quarter','Квартал'],['year','Год'],['all','Всё время'],['custom','Период']];
+const METRICS = [['mine','Ваша прибыль'],['total','Оборот'],['profit','Чистая прибыль'],['n','Заказы']];
+const ST = { new: 'Новый', work: 'В работе', done: 'Выполнен' };
 
-let me = null, profile = null, businesses = [], orders = [], expenses = [], profiles = [], currency = 'AED';
-let demo = false, DEMO = null, editId = null, q = '', msg = '';
-const now = new Date(); let ym = now.getFullYear() * 12 + now.getMonth();
+let me = null, profile = null, businesses = [], orders = [], expenses = [], profiles = [], currency = '£';
+let demo = false, DEMO = null, editId = null, msg = '';
+const store = { get(k, d) { try { const v = localStorage.getItem('crm.' + k); return v ? JSON.parse(v) : d } catch (e) { return d } }, set(k, v) { try { localStorage.setItem('crm.' + k, JSON.stringify(v)) } catch (e) {} } };
+let P = store.get('period', null) || { kind: 'month', anchor: ds(new Date()) };
+let metric = store.get('metric', 'mine');
+let F = { q: '', status: '', deliv: '', paid: '', flag: false, sort: 'date', dir: -1, limit: 50 };
+let C = { q: '', biz: '', sort: 't', dir: -1, limit: 50 };
 
 const $ = id => document.getElementById(id);
-const pad = n => String(n).padStart(2, '0');
-const mk = v => Math.floor(v / 12) + '-' + pad(v % 12 + 1);
-const today = () => { const d = new Date(); return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) };
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const nf = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 0 });
-const money = v => nf.format(Math.round(v)) + ' ' + esc(currency);
+const PREFIX = ['£', '$', '€'];
+const fmt = (v, cur) => PREFIX.includes(cur) ? (v < 0 ? '−' : '') + cur + nf.format(Math.abs(Math.round(v))) : nf.format(Math.round(v)) + ' ' + cur;
+const money = v => esc(fmt(v, currency));
 const isAdmin = () => profile?.role === 'admin';
 const D = () => demo ? DEMO : { orders, expenses };
 const BIZ = id => businesses.find(b => b.id === id);
 const colorOf = id => { const i = businesses.findIndex(b => b.id === id); return PALETTE[i % PALETTE.length] };
-const sm = (b, m) => sumMonth(D().orders, b, m, D().expenses);
+const today = () => ds(new Date());
+const dOf = o => String(o.date || '').slice(0, 10);
+const visibleBiz = () => isAdmin() ? businesses : businesses.filter(b => b.id === profile?.business_id);
+
+/* ---------------- periods ---------------- */
+function range(p = P) {
+  const a = pd(p.anchor || today());
+  if (p.kind === 'day') return [ds(a), ds(a)];
+  if (p.kind === 'week') { const s = new Date(a); s.setDate(a.getDate() - (a.getDay() + 6) % 7); const f = ds(s); return [f, addDays(f, 6)] }
+  if (p.kind === 'month') return [ds(new Date(a.getFullYear(), a.getMonth(), 1)), ds(new Date(a.getFullYear(), a.getMonth() + 1, 0))];
+  if (p.kind === 'quarter') { const q = Math.floor(a.getMonth() / 3) * 3; return [ds(new Date(a.getFullYear(), q, 1)), ds(new Date(a.getFullYear(), q + 3, 0))] }
+  if (p.kind === 'year') return [a.getFullYear() + '-01-01', a.getFullYear() + '-12-31'];
+  if (p.kind === 'custom') return [p.from || today(), p.to || today()];
+  const ds_ = D().orders.map(dOf).filter(Boolean).sort();
+  return [ds_[0] || today(), ds_[ds_.length - 1] > today() ? ds_[ds_.length - 1] : today()];
+}
+function shifted(p, dir) {
+  const a = pd(p.anchor || today());
+  if (p.kind === 'day') a.setDate(a.getDate() + dir);
+  else if (p.kind === 'week') a.setDate(a.getDate() + 7 * dir);
+  else if (p.kind === 'month') { a.setDate(1); a.setMonth(a.getMonth() + dir) }
+  else if (p.kind === 'quarter') { a.setDate(1); a.setMonth(a.getMonth() + 3 * dir) }
+  else if (p.kind === 'year') { a.setDate(1); a.setFullYear(a.getFullYear() + dir) }
+  else if (p.kind === 'custom') { const [f, t] = range(p), n = daysBetween(f, t) * dir; return { ...p, from: addDays(f, n), to: addDays(t, n) } }
+  return { ...p, anchor: ds(a) };
+}
+const prevRange = () => P.kind === 'all' ? null : range(shifted(P, -1));
+function label(p = P) {
+  const [f, t] = range(p), a = pd(f), b = pd(t);
+  if (p.kind === 'day') return a.getDate() + ' ' + MGEN[a.getMonth()] + ' ' + a.getFullYear();
+  if (p.kind === 'month') return MONTHS[a.getMonth()] + ' ' + a.getFullYear();
+  if (p.kind === 'quarter') return (Math.floor(a.getMonth() / 3) + 1) + ' квартал ' + a.getFullYear();
+  if (p.kind === 'year') return String(a.getFullYear());
+  const s = x => x.getDate() + ' ' + MGEN[x.getMonth()] + (x.getFullYear() !== b.getFullYear() ? ' ' + x.getFullYear() : '');
+  return (p.kind === 'all' ? 'Всё время: ' : '') + s(a) + ' — ' + s(b) + ' ' + b.getFullYear();
+}
+const setP = np => { P = np; store.set('period', P); editId = null; F.limit = 50; C.limit = 50; render() };
+const inR = (o, [f, t]) => { const d = dOf(o); return d >= f && d <= t };
+const sumR = (b, r) => r ? sumPeriod(D().orders, b, r[0], r[1], D().expenses) : null;
+
+function periodBar() {
+  const [f, t] = range();
+  return `<div class="pbar"><div class="seg" role="group" aria-label="Период">${KINDS.map(([k, n]) => `<button data-kind="${k}" class="${P.kind === k ? 'on' : ''}">${n}</button>`).join('')}</div>
+  <div class="pnav">${P.kind === 'all' ? '' : `<button data-act="prev" aria-label="Назад">‹</button>`}<b>${esc(label())}</b>${P.kind === 'all' ? '' : `<button data-act="next" aria-label="Вперёд">›</button>`}
+  ${P.kind !== 'all' ? `<button class="b ghost sm" data-act="now">Сейчас</button>` : ''}</div>
+  ${P.kind === 'custom' ? `<div class="pcustom"><label>С<input type="date" id="pFrom" value="${f}"></label><label>По<input type="date" id="pTo" value="${t}"></label></div>` : ''}</div>`;
+}
 
 /* ---------------- data ---------------- */
 async function fetchAll(table, order = 'created_at') {
@@ -37,49 +91,42 @@ async function fetchAll(table, order = 'created_at') {
   return out;
 }
 async function loadAll() {
-  const [b, o, s] = await Promise.all([
-    sb.from('businesses').select('*').order('sort'),
-    fetchAll('orders'),
-    sb.from('settings').select('*').maybeSingle()]);
+  const [b, o, s] = await Promise.all([sb.from('businesses').select('*').order('sort'), fetchAll('orders'), sb.from('settings').select('*').maybeSingle()]);
   if (b.error) throw b.error;
-  businesses = b.data; orders = o; currency = s.data?.currency || 'AED';
-  if (isAdmin()) {
-    expenses = await fetchAll('expenses');
-    const p = await sb.from('profiles').select('*').order('created_at'); profiles = p.data || [];
-  }
+  businesses = b.data; orders = o; currency = s.data?.currency || '£';
+  if (isAdmin()) { expenses = await fetchAll('expenses'); const p = await sb.from('profiles').select('*').order('created_at'); profiles = p.data || [] }
 }
 let reloadT = null, subscribed = false;
 function subscribe() {
   if (subscribed) return; subscribed = true;
-  sb.channel('crm').on('postgres_changes', { event: '*', schema: 'public', table: 'orders' }, soon)
-    .on('postgres_changes', { event: '*', schema: 'public', table: 'expenses' }, soon).subscribe();
+  sb.channel('crm').on('postgres_changes', { event: '*', schema: 'public', table: 'orders' }, soon).on('postgres_changes', { event: '*', schema: 'public', table: 'expenses' }, soon).subscribe();
 }
 function soon() { clearTimeout(reloadT); reloadT = setTimeout(async () => { await loadAll(); rerender() }, 400) }
-const rerender = () => { const a = document.activeElement; if (a?.closest?.('form')) return; render() };
+const rerender = () => { const a = document.activeElement; if (a?.closest?.('form') || a?.matches?.('input,select')) return; render() };
 
 /* ---------------- demo ---------------- */
 function buildDemo() {
   let seed = 7; const r = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
   const names = ['Анна','Мария','Ольга','Sara','Fatima','Елена','Lina','Нора','Дарья','Aisha'];
-  const o = [], e = [];
+  const o = [], e = [], now = new Date();
   for (let i = 11; i >= 0; i--) {
-    const m = mk(ym - i), grow = 1 + (11 - i) * .05;
+    const y = now.getFullYear(), m0 = now.getMonth() - i, first = new Date(y, m0, 1), grow = 1 + (11 - i) * .05, mm = ds(first).slice(0, 7);
     for (const b of businesses) {
       const n = Math.round((b.is_own ? 26 + r() * 10 : 5 + r() * 8) * grow);
       for (let j = 0; j < n; j++) {
-        const total = Math.round(250 + r() * 900), cost = Math.round(total * (.32 + r() * .12)), del = r() < .6 ? Math.round(30 + r() * 40) : 0;
-        o.push({ id: 'd' + o.length, business_id: b.id, date: m + '-' + pad(1 + Math.floor(r() * 27)), client: names[Math.floor(r() * names.length)], total, cost, delivery: del, delivered_by: b.delivered_by_default, paid_to: b.paid_to_default, status: 'done', note: '' });
+        const total = Math.round(40 + r() * 160), cost = Math.round(total * (.32 + r() * .12)), del = r() < .6 ? Math.round(8 + r() * 10) : 0;
+        o.push({ id: 'd' + o.length, business_id: b.id, date: ds(new Date(y, m0, 1 + Math.floor(r() * 27))), client: names[Math.floor(r() * names.length)], total, cost, delivery: del, delivered_by: b.delivered_by_default, paid_to: b.paid_to_default, status: 'done', note: '' });
       }
     }
-    for (const [cat, amount] of [['Аренда', 6000], ['Зарплата флориста', 4500], ['Зарплата администратора', 3500]]) e.push({ id: 'e' + e.length, business_id: 'coral', month: m, category: cat, amount, note: '' });
+    for (const [cat, amount] of [['Аренда', 2500], ['Зарплата флориста', 2200], ['Зарплата администратора', 1800]]) e.push({ id: 'e' + e.length, business_id: 'coral', month: mm, category: cat, amount, note: '' });
   }
   DEMO = { orders: o, expenses: e };
 }
 
 /* ---------------- views ---------------- */
 function views() {
-  if (!isAdmin()) return businesses.filter(b => b.id === profile?.business_id).map(b => [b.id, b.name]);
-  return [['dashboard', 'Дашборд'], ...businesses.map(b => [b.id, b.name]), ['settings', 'Настройки']];
+  if (!isAdmin()) return visibleBiz().map(b => [b.id, b.name]);
+  return [['dashboard', 'Дашборд'], ...businesses.map(b => [b.id, b.name]), ['clients', 'Клиенты'], ['settings', 'Настройки']];
 }
 const view = () => { const h = location.hash.slice(1), v = views(); return v.some(x => x[0] === h) ? h : v[0]?.[0] };
 
@@ -87,106 +134,144 @@ function render() {
   const app = $('app');
   $('who').innerHTML = me ? `<span>${esc(me.email)}${isAdmin() ? ' · суперадмин' : ''}</span><button id="logout">Выйти</button>` : '';
   if (!sb) { app.innerHTML = `<div class="banner">Не заданы VITE_SUPABASE_URL и VITE_SUPABASE_ANON_KEY. Смотрите README.</div>`; return }
-  if (!me) { $('nav').innerHTML = ''; $('monthBox').hidden = true; app.innerHTML = loginView(); return }
+  if (!me) { $('nav').innerHTML = ''; app.innerHTML = loginView(); return }
   const v = view();
-  if (!v) { $('nav').innerHTML = ''; $('monthBox').hidden = true; app.innerHTML = `<div class="login"><h1>Почти готово</h1><p class="sub">Ваш аккаунт ещё не привязан к магазину. Попросите администратора привязать его в настройках.</p></div>`; return }
-  $('monthBox').hidden = false;
+  if (!v) { $('nav').innerHTML = ''; app.innerHTML = `<div class="login"><h1>Почти готово</h1><p class="sub">Ваш аккаунт ещё не привязан к магазину. Попросите администратора привязать его в настройках.</p></div>`; return }
   $('nav').innerHTML = views().map(([k, t]) => `<a href="#${esc(k)}" class="${k === v ? 'on' : ''}">${esc(t)}</a>`).join('');
-  const d = new Date(Math.floor(ym / 12), ym % 12, 1); $('mLabel').textContent = MONTHS[d.getMonth()] + ' ' + d.getFullYear();
-  const b = BIZ(v);
-  app.innerHTML = banner() + (v === 'dashboard' ? dash() : v === 'settings' ? settingsView() : b?.is_own ? ownView(b) : partnerView(b));
-  if (v === 'dashboard') drawChart();
+  const b = BIZ(v), sy = scrollY;
+  app.innerHTML = banner() + (v === 'settings' ? '' : periodBar()) + (v === 'dashboard' ? dash() : v === 'settings' ? settingsView() : v === 'clients' ? clientsView() : b?.is_own ? ownView(b) : partnerView(b));
+  drawCharts();
   const f = $('oform'); if (f) { preview(f); f.addEventListener('input', () => preview(f)) }
-  const qi = $('q'); if (qi) qi.addEventListener('input', () => { q = qi.value; const p = qi.selectionStart; render(); const n = $('q'); n.focus(); try { n.setSelectionRange(p, p) } catch (e) {} });
+  scrollTo(0, sy);
 }
 function loginView() {
-  return `<form class="card login" id="lform"><h1>Вход</h1>
-  <label>Email<input type="email" name="email" autocomplete="username" required></label>
-  <label>Пароль<input type="password" name="password" autocomplete="current-password" required></label>
-  <button class="b acc" type="submit">Войти</button><p class="note" id="lerr">${esc(msg)}</p></form>`;
+  return `<form class="card login" id="lform"><h1>Вход</h1><label>Email<input type="email" name="email" autocomplete="username" required></label>
+  <label>Пароль<input type="password" name="password" autocomplete="current-password" required></label><button class="b acc" type="submit">Войти</button><p class="note" id="lerr">${esc(msg)}</p></form>`;
 }
 function banner() {
   if (demo) return `<div class="banner"><span><b>Режим примера.</b> Цифры выдуманы и нигде не сохраняются.</span><button class="b ghost" data-act="demo-off">Выйти из примера</button></div>`;
   if (isAdmin() && !orders.length) return `<div class="banner"><span>Пока нет ни одного заказа. Добавьте первый или посмотрите пример.</span><button class="b acc" data-act="demo-on">Показать пример</button></div>`;
   return '';
 }
-const delta = (a, b) => { if (!b) return ''; const p = (a - b) / Math.abs(b) * 100; return `<small class="${p >= 0 ? 'up' : 'down'}">${p >= 0 ? '▲' : '▼'} ${Math.abs(p).toFixed(0)}% к прошлому месяцу</small>` };
+const delta = (a, b, inv) => { if (b == null || !b) return P.kind === 'all' ? '' : '<small>нет данных за прошлый период</small>'; const p = (a - b) / Math.abs(b) * 100, good = inv ? p <= 0 : p >= 0; return `<small class="${good ? 'up' : 'down'}">${p >= 0 ? '▲' : '▼'} ${Math.abs(p).toFixed(0)}% к прошлому периоду</small>` };
+const kpi = (title, val, prev, extra = '', hi = false) => `<div class="kpi ${hi ? 'hi' : ''}"><span>${title}</span><b>${val}</b>${prev ?? ''}${extra}</div>`;
 function settleText(v, b) { if (Math.abs(v) < .5) return '0'; return v > 0 ? `<span class="up">${esc(b.name)} → Coral ${money(v)}</span>` : `<span class="down">Coral → ${esc(b.name)} ${money(-v)}</span>` }
+const tot = (rows, f) => rows.reduce((a, [, s]) => a + (s ? s[f] : 0), 0);
 
-/* dashboard (суперадмин) */
+/* ---------- time buckets for charts ---------- */
+function buckets([f, t]) {
+  const n = daysBetween(f, t), out = [];
+  if (n <= 45) { for (let d = f; d <= t; d = addDays(d, 1)) { const x = pd(d); out.push({ f: d, t: d, l: String(x.getDate()), tip: x.getDate() + ' ' + MGEN[x.getMonth()] }) } return { g: 'день', list: out } }
+  if (n <= 200) { let d = f; while (d <= t) { const x = pd(d), e = addDays(d, 6 - (x.getDay() + 6) % 7), end = e > t ? t : e; out.push({ f: d, t: end, l: x.getDate() + ' ' + MSHORT[x.getMonth()], tip: 'Неделя с ' + x.getDate() + ' ' + MGEN[x.getMonth()] }); d = addDays(end, 1) } return { g: 'неделя', list: out } }
+  let x = pd(f); x = new Date(x.getFullYear(), x.getMonth(), 1);
+  while (ds(x) <= t) { const a = ds(x), e = ds(new Date(x.getFullYear(), x.getMonth() + 1, 0)); out.push({ f: a < f ? f : a, t: e > t ? t : e, l: MSHORT[x.getMonth()] + (x.getMonth() === 0 || out.length === 0 ? ' ' + String(x.getFullYear()).slice(2) : ''), tip: MONTHS[x.getMonth()] + ' ' + x.getFullYear() }); x = new Date(x.getFullYear(), x.getMonth() + 1, 1) }
+  return { g: 'месяц', list: out };
+}
+let charts = [];
+function chartBox(id, bizList, title) {
+  const r = range(), B = buckets(r), m = metric;
+  const series = B.list.map(k => ({ ...k, vals: bizList.map(b => { const s = sumPeriod(D().orders, b, k.f, k.t, D().expenses); return Math.max(0, s[m]) }) }));
+  charts.push({ id, series, bizList, m });
+  const mt = METRICS.find(x => x[0] === m)[1];
+  return `<div class="chart"><div class="chead"><b>${esc(title || mt)}</b><span class="note">по ${B.g === 'неделя' ? 'неделям' : B.g === 'день' ? 'дням' : 'месяцам'}</span>
+  <div class="seg sm" role="group" aria-label="Показатель">${METRICS.map(([k, n]) => `<button data-metric="${k}" class="${m === k ? 'on' : ''}">${n}</button>`).join('')}</div></div>
+  ${bizList.length > 1 ? `<div class="legend">${bizList.map(b => `<span><i style="background:${colorOf(b.id)}"></i>${esc(b.name)}</span>`).join('')}</div>` : ''}
+  <svg id="${id}" role="img" aria-label="${esc(mt)} по периодам"></svg>
+  <details><summary>Показать таблицей</summary><div class="scroll"><table><thead><tr><th>Период</th>${bizList.map(b => `<th class="n">${esc(b.name)}</th>`).join('')}<th class="n">Итого</th></tr></thead><tbody>${series.map(r => `<tr><td>${esc(r.tip)}</td>${r.vals.map(x => `<td class="n">${m === 'n' ? x : money(x)}</td>`).join('')}<td class="n">${m === 'n' ? r.vals.reduce((a, b) => a + b, 0) : money(r.vals.reduce((a, b) => a + b, 0))}</td></tr>`).join('')}</tbody></table></div></details></div>`;
+}
+const ROs = [];
+function drawCharts() {
+  while (ROs.length) ROs.pop().disconnect();
+  for (const c of charts) { const svg = $(c.id); if (!svg) continue; const ro = new ResizeObserver(() => drawOne(svg, c)); ro.observe(svg); ROs.push(ro) }
+  charts = [];
+}
+function drawOne(svg, c) {
+  const W = svg.clientWidth || 600, H = 280, L = 60, R = 8, T = 12, Bm = 28, s = c.series, isN = c.m === 'n';
+  const max = Math.max(1, ...s.map(r => r.vals.reduce((a, b) => a + b, 0)));
+  const step = Math.pow(10, Math.floor(Math.log10(max))), top = Math.ceil(max / step) * step;
+  const y = v => T + (H - T - Bm) * (1 - v / top), bw = (W - L - R) / s.length, w = Math.max(2, Math.min(44, bw * .66));
+  const every = Math.ceil(s.length / Math.max(1, Math.floor((W - L) / 46)));
+  let g = '';
+  for (let i = 0; i <= 4; i++) { const v = top * i / 4; g += `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="var(--line)"/><text x="${L - 8}" y="${y(v) + 4}" text-anchor="end" font-size="12" fill="var(--mute)">${isN ? nf.format(v) : esc(fmt(v, currency))}</text>` }
+  s.forEach((r, i) => {
+    const x = L + bw * i + (bw - w) / 2; let acc = 0;
+    r.vals.forEach((v, j) => { if (v <= 0) return; const y1 = y(acc), y2 = y(acc + v), h = Math.max(0, y1 - y2 - (acc > 0 ? 2 : 0)); acc += v; const last = r.vals.slice(j + 1).every(z => z <= 0); g += `<rect x="${x}" y="${y2}" width="${w}" height="${h}" rx="${last ? Math.min(4, w / 2) : 1}" fill="${colorOf(c.bizList[j].id)}"/>` });
+    if (i % every === 0) g += `<text x="${x + w / 2}" y="${H - 8}" text-anchor="middle" font-size="12" fill="var(--mute)">${esc(r.l)}</text>`;
+    g += `<rect class="hit" data-i="${i}" x="${L + bw * i}" y="${T}" width="${bw}" height="${H - T - Bm}" fill="transparent"/>`;
+  });
+  svg.setAttribute('viewBox', `0 0 ${W} ${H}`); svg.innerHTML = g;
+  const tip = $('tip'), f = v => isN ? nf.format(v) : money(v);
+  svg.querySelectorAll('.hit').forEach(h => {
+    h.addEventListener('mousemove', e => { const r = s[+h.dataset.i];
+      tip.innerHTML = `<b>${esc(r.tip)}</b><br>` + (c.bizList.length > 1 ? c.bizList.map((b, j) => `<i style="background:${colorOf(b.id)}"></i>${esc(b.name)}: ${f(r.vals[j])}`).join('<br>') + '<br>' : '') + `<b>Итого: ${f(r.vals.reduce((a, b) => a + b, 0))}</b><br><span style="opacity:.7">Нажмите, чтобы открыть этот период</span>`;
+      tip.style.display = 'block'; tip.style.left = Math.min(e.clientX + 14, innerWidth - 220) + scrollX + 'px'; tip.style.top = e.clientY + scrollY + 14 + 'px' });
+    h.addEventListener('mouseleave', () => tip.style.display = 'none');
+    h.addEventListener('click', () => { tip.style.display = 'none'; const r = s[+h.dataset.i]; const x = pd(r.f), mEnd = ds(new Date(x.getFullYear(), x.getMonth() + 1, 0));
+      setP(r.f === r.t ? { kind: 'day', anchor: r.f } : (x.getDate() === 1 && r.t === mEnd) ? { kind: 'month', anchor: r.f } : (daysBetween(r.f, r.t) === 7 && x.getDay() === 1) ? { kind: 'week', anchor: r.f } : { kind: 'custom', from: r.f, to: r.t }) });
+  });
+}
+
+/* ---------- dashboard ---------- */
 function dash() {
-  const m = mk(ym), rows = businesses.map(b => [b, sm(b, m)]), prev = businesses.map(b => sm(b, mk(ym - 1)));
-  const T = f => rows.reduce((a, [, s]) => a + s[f], 0), P = f => prev.reduce((a, s) => a + s[f], 0);
-  const mine = T('mine'), rev = T('total'), n = T('n'), exp = T('exp'), net = T('profit') - exp;
-  const d = new Date(Math.floor(ym / 12), ym % 12, 1);
-  return `<h1>${MONTHS[d.getMonth()]}: ваша прибыль ${money(mine)}</h1>
-  <p class="sub">Свой магазин после расходов плюс ваша доля от партнёров.</p>
+  const r = range(), pr = prevRange(), rows = businesses.map(b => [b, sumR(b, r)]), prev = pr ? businesses.map(b => [b, sumR(b, pr)]) : null;
+  const T = f => tot(rows, f), Pv = f => prev ? tot(prev, f) : null;
+  const mine = T('mine'), rev = T('total'), n = T('n'), net = T('profit') - T('exp'), days = daysBetween(r[0], r[1] < today() ? r[1] : (r[0] > today() ? r[1] : today()));
+  const os = D().orders.filter(o => inR(o, r));
+  return `<h1>${esc(label())}: ваша прибыль ${money(mine)}</h1>
+  <p class="sub">Свой магазин после расходов плюс ваша доля от партнёров. Сравнение с предыдущим таким же периодом.</p>
   <div class="kpis">
-    <div class="kpi hi"><span>Ваша прибыль</span><b>${money(mine)}</b>${delta(mine, P('mine'))}</div>
-    <div class="kpi"><span>Оборот всех магазинов</span><b>${money(rev)}</b>${delta(rev, P('total'))}</div>
-    <div class="kpi"><span>Чистая прибыль всех магазинов</span><b>${money(net)}</b><small>до деления с партнёрами</small></div>
-    <div class="kpi"><span>Заказов</span><b>${nf.format(n)}</b>${delta(n, P('n'))}</div>
-    <div class="kpi"><span>Средний чек</span><b>${money(n ? rev / n : 0)}</b></div>
-    <div class="kpi"><span>Маржа</span><b>${rev ? Math.round(T('profit') / rev * 100) : 0}%</b><small>прибыль от оборота</small></div>
+    ${kpi('Ваша прибыль', money(mine), delta(mine, Pv('mine')), '', true)}
+    ${kpi('Оборот всех магазинов', money(rev), delta(rev, Pv('total')))}
+    ${kpi('Чистая прибыль всех магазинов', money(net), delta(net, prev ? Pv('profit') - Pv('exp') : null), '<small>до деления, после расходов Coral</small>')}
+    ${kpi('Заказов', nf.format(n), delta(n, Pv('n')))}
+    ${kpi('Средний чек', money(n ? rev / n : 0), delta(n ? rev / n : 0, prev && Pv('n') ? Pv('total') / Pv('n') : null))}
+    ${kpi('Маржа', (rev ? Math.round(T('profit') / rev * 100) : 0) + '%', '', '<small>прибыль от оборота</small>')}
+    ${kpi('Заказов в день', (n / Math.max(1, days)).toFixed(1).replace('.', ','), '', `<small>за ${days} дн.</small>`)}
+    ${kpi('С доставкой', (n ? Math.round(T('deliveries') / n * 100) : 0) + '%', '', `<small>доставка всего ${money(T('del'))}</small>`)}
   </div>
-  <div class="chart"><div class="legend">${businesses.map(b => `<span><i style="background:${colorOf(b.id)}"></i>${esc(b.name)}</span>`).join('')}</div>
-  <svg id="chart" role="img" aria-label="Ваша прибыль по месяцам за год, по магазинам"></svg></div>
-  <details><summary>Показать данные графика таблицей</summary><div class="scroll">${chartTable()}</div></details>
-  <h2>Сводка по магазинам за месяц</h2>
-  <div class="scroll"><table><thead><tr><th>Магазин</th><th class="n">Заказов</th><th class="n">Оборот</th><th class="n">Кост</th><th class="n">Доставка</th><th class="n">Прибыль</th><th class="n">Ваша доля</th><th class="n">Расчёт</th></tr></thead><tbody>
-  ${rows.map(([b, s]) => `<tr><td><span class="dot" style="background:${colorOf(b.id)}"></span>${esc(b.name)}</td><td class="n">${s.n}</td><td class="n">${money(s.total)}</td><td class="n">${money(s.cost)}</td><td class="n">${money(s.del)}</td><td class="n">${money(s.profit)}</td><td class="n">${money(s.mine)}${b.is_own && s.exp ? `<br><span class="note">после расходов ${money(s.exp)}</span>` : ''}</td><td class="n">${b.is_own ? '—' : settleText(s.settle, b)}</td></tr>`).join('')}
-  <tr class="tot"><td>Итого</td><td class="n">${n}</td><td class="n">${money(rev)}</td><td class="n">${money(T('cost'))}</td><td class="n">${money(T('del'))}</td><td class="n">${money(T('profit'))}</td><td class="n">${money(mine)}</td><td></td></tr>
-  </tbody></table></div>${stats(rows, rev)}`;
+  ${chartBox('ch-main', businesses)}
+  <h2>Сводка по магазинам</h2>
+  <div class="scroll"><table><thead><tr><th>Магазин</th><th class="n">Заказов</th><th class="n">Оборот</th><th class="n">Ср. чек</th><th class="n">Кост</th><th class="n">Доставка</th><th class="n">Прибыль</th><th class="n">Ваша доля</th><th class="n">Изм.</th><th class="n">Расчёт</th></tr></thead><tbody>
+  ${rows.map(([b, s], i) => `<tr><td><a href="#${esc(b.id)}"><span class="dot" style="background:${colorOf(b.id)}"></span>${esc(b.name)}</a></td><td class="n">${s.n}</td><td class="n">${money(s.total)}</td><td class="n">${money(s.n ? s.total / s.n : 0)}</td><td class="n">${money(s.cost)}</td><td class="n">${money(s.del)}</td><td class="n">${money(s.profit)}</td><td class="n">${money(s.mine)}${b.is_own && s.exp ? `<br><span class="note">после расходов ${money(s.exp)}</span>` : ''}</td><td class="n">${prev && prev[i][1].mine ? delta(s.mine, prev[i][1].mine).replace(' к прошлому периоду', '') : '—'}</td><td class="n">${b.is_own ? '—' : settleText(s.settle, b)}</td></tr>`).join('')}
+  <tr class="tot"><td>Итого</td><td class="n">${n}</td><td class="n">${money(rev)}</td><td class="n">${money(n ? rev / n : 0)}</td><td class="n">${money(T('cost'))}</td><td class="n">${money(T('del'))}</td><td class="n">${money(T('profit'))}</td><td class="n">${money(mine)}</td><td></td><td></td></tr>
+  </tbody></table></div>
+  ${stats(rows, rev, os)}`;
 }
-function stats(rows, rev) {
-  const m = mk(ym), os = D().orders.filter(o => String(o.date || '').slice(0, 7) === m);
-  const cl = {}; for (const o of os) { const k = String(o.client || '').trim(); if (!k) continue; cl[k] = cl[k] || { n: 0, t: 0 }; cl[k].n++; cl[k].t += num(o.total) }
-  const top = Object.entries(cl).sort((a, b) => b[1].t - a[1].t).slice(0, 5);
-  const bar = (b, v, max, txt) => `<div style="margin:8px 0"><div style="display:flex;justify-content:space-between;font-size:14px"><span><span class="dot" style="background:${colorOf(b.id)}"></span>${esc(b.name)}</span><b>${txt}</b></div><div style="height:10px;background:var(--line);border-radius:99px"><div style="height:10px;border-radius:99px;background:${colorOf(b.id)};width:${max ? Math.max(0, v / max * 100) : 0}%"></div></div></div>`;
+function bar(color, name, v, max, txt) { return `<div class="hb"><div class="hbl"><span>${color ? `<span class="dot" style="background:${color}"></span>` : ''}${esc(name)}</span><b>${txt}</b></div><div class="hbt"><div style="background:${color || 'var(--accent)'};width:${max ? Math.max(0, v / max * 100) : 0}%"></div></div></div>` }
+function weekdays(os) {
+  const w = Array.from({ length: 7 }, () => ({ n: 0, t: 0 }));
+  for (const o of os) { const i = (pd(dOf(o)).getDay() + 6) % 7; w[i].n++; w[i].t += num(o.total) }
+  const mx = Math.max(...w.map(x => x.t)), best = w.indexOf(w.find(x => x.t === mx));
+  return `<div class="kpi"><span>Оборот по дням недели${mx ? ` · лучший день: ${WD[best]}` : ''}</span>${w.map((x, i) => bar(i === best ? 'var(--accent)' : 'var(--s2)', WD[i] + ' · ' + x.n + ' зак.', x.t, mx, money(x.t))).join('')}</div>`;
+}
+function topClients(os, k = 7) {
+  const cl = {}; for (const o of os) { const c = String(o.client || '').trim(); if (!c) continue; cl[c] = cl[c] || { n: 0, t: 0 }; cl[c].n++; cl[c].t += num(o.total) }
+  const top = Object.entries(cl).sort((a, b) => b[1].t - a[1].t).slice(0, k);
+  return `<div class="kpi"><span>Топ клиентов по сумме</span>${top.length ? top.map(([c, v], i) => `<div class="row2"><span>${i + 1}. ${esc(c)} <span class="note">· ${v.n} зак.</span></span><b>${money(v.t)}</b></div>`).join('') : '<p class="note">Нет имён клиентов в заказах.</p>'}<p class="note"><a href="#clients">Все клиенты →</a></p></div>`;
+}
+function checkSizes(os) {
+  const bands = [[0, 50], [50, 100], [100, 150], [150, 250], [250, 1e12]], cnt = bands.map(() => 0);
+  for (const o of os) { const t = num(o.total); const i = bands.findIndex(([a, b]) => t >= a && t < b); if (i >= 0) cnt[i]++ }
+  const mx = Math.max(...cnt), c = currency;
+  return `<div class="kpi"><span>Заказы по сумме чека</span>${bands.map(([a, b], i) => bar('var(--s3)', b > 1e11 ? 'от ' + fmt(a, c) : fmt(a, c) + '–' + fmt(b, c), cnt[i], mx, cnt[i] + ' зак.')).join('')}</div>`;
+}
+function stats(rows, rev, os) {
   const avg = s => s.n ? s.total / s.n : 0, maxAvg = Math.max(...rows.map(([, s]) => avg(s)));
-  return `<h2>Полезная статистика за месяц</h2><div class="kpis" style="grid-template-columns:repeat(auto-fit,minmax(260px,1fr))">
-  <div class="kpi"><span>Доля в обороте</span>${rows.map(([b, s]) => bar(b, s.total, rev, (rev ? Math.round(s.total / rev * 100) : 0) + '%')).join('')}</div>
-  <div class="kpi"><span>Средний чек по магазинам</span>${rows.map(([b, s]) => bar(b, avg(s), maxAvg, money(avg(s)))).join('')}</div>
-  <div class="kpi"><span>Кост цветов, % от оборота</span>${rows.map(([b, s]) => bar(b, s.total ? s.cost / s.total * 100 : 0, 100, (s.total ? Math.round(s.cost / s.total * 100) : 0) + '%')).join('')}</div>
-  <div class="kpi"><span>Топ клиентов по сумме</span>${top.length ? top.map(([c, v], i) => `<div style="display:flex;justify-content:space-between;margin:8px 0;font-size:14px"><span>${i + 1}. ${esc(c)} <span class="note">· ${v.n} зак.</span></span><b>${money(v.t)}</b></div>`).join('') : '<p class="note">Нет имён клиентов в заказах.</p>'}</div></div>`;
-}
-function series() { const out = []; for (let i = 11; i >= 0; i--) { const v = ym - i, m = mk(v); out.push({ v, vals: businesses.map(b => Math.max(0, sm(b, m).mine)) }) } return out }
-function chartTable() { const s = series(); return `<table><thead><tr><th>Месяц</th>${businesses.map(b => `<th class="n">${esc(b.name)}</th>`).join('')}<th class="n">Итого</th></tr></thead><tbody>${s.map(r => `<tr><td>${MSHORT[r.v % 12]} ${Math.floor(r.v / 12)}</td>${r.vals.map(x => `<td class="n">${money(x)}</td>`).join('')}<td class="n">${money(r.vals.reduce((a, b) => a + b, 0))}</td></tr>`).join('')}</tbody></table>` }
-let chartRO = null;
-function drawChart() {
-  const svg = $('chart'); if (!svg) return;
-  const draw = () => {
-    const W = svg.clientWidth || 600, H = 300, L = 56, R = 8, T = 12, Bm = 28, s = series();
-    const max = Math.max(1, ...s.map(r => r.vals.reduce((a, b) => a + b, 0)));
-    const step = Math.pow(10, Math.floor(Math.log10(max))), top = Math.ceil(max / step) * step;
-    const y = v => T + (H - T - Bm) * (1 - v / top), bw = (W - L - R) / s.length, w = Math.min(44, bw * .62);
-    let g = '';
-    for (let i = 0; i <= 4; i++) { const v = top * i / 4; g += `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="var(--line)"/><text x="${L - 8}" y="${y(v) + 4}" text-anchor="end" font-size="12" fill="var(--mute)">${nf.format(v)}</text>` }
-    s.forEach((r, i) => {
-      const x = L + bw * i + (bw - w) / 2; let acc = 0;
-      r.vals.forEach((v, j) => { if (v <= 0) return; const y1 = y(acc), y2 = y(acc + v), h = Math.max(0, y1 - y2 - (acc > 0 ? 2 : 0)); acc += v; const last = r.vals.slice(j + 1).every(z => z <= 0); g += `<rect x="${x}" y="${y2}" width="${w}" height="${h}" rx="${last ? 4 : 1}" fill="${colorOf(businesses[j].id)}"/>` });
-      g += `<text x="${x + w / 2}" y="${H - 8}" text-anchor="middle" font-size="12" fill="${r.v === ym ? 'var(--ink)' : 'var(--mute)'}" font-weight="${r.v === ym ? 700 : 400}">${MSHORT[r.v % 12]}</text><rect class="hit" data-i="${i}" x="${L + bw * i}" y="${T}" width="${bw}" height="${H - T - Bm}" fill="transparent"/>`;
-    });
-    svg.setAttribute('viewBox', `0 0 ${W} ${H}`); svg.innerHTML = g;
-    const tip = $('tip');
-    svg.querySelectorAll('.hit').forEach(h => {
-      h.addEventListener('mousemove', e => { const r = s[+h.dataset.i];
-        tip.innerHTML = `<b>${MONTHS[r.v % 12]} ${Math.floor(r.v / 12)}</b><br>` + businesses.map((b, j) => `<i style="background:${colorOf(b.id)}"></i>${esc(b.name)}: ${money(r.vals[j])}`).join('<br>') + `<br><b>Итого: ${money(r.vals.reduce((a, b) => a + b, 0))}</b>`;
-        tip.style.display = 'block'; tip.style.left = Math.min(e.clientX + 14, innerWidth - 200) + scrollX + 'px'; tip.style.top = e.clientY + scrollY + 14 + 'px' });
-      h.addEventListener('mouseleave', () => tip.style.display = 'none');
-      h.addEventListener('click', () => { ym = s[+h.dataset.i].v; render() });
-    });
-  };
-  if (chartRO) chartRO.disconnect(); chartRO = new ResizeObserver(draw); chartRO.observe(svg);
+  return `<h2>Статистика за период</h2><div class="kpis wide">
+  <div class="kpi"><span>Доля в обороте</span>${rows.map(([b, s]) => bar(colorOf(b.id), b.name, s.total, rev, (rev ? Math.round(s.total / rev * 100) : 0) + '%')).join('')}</div>
+  <div class="kpi"><span>Средний чек по магазинам</span>${rows.map(([b, s]) => bar(colorOf(b.id), b.name, avg(s), maxAvg, money(avg(s)))).join('')}</div>
+  <div class="kpi"><span>Кост цветов, % от оборота</span>${rows.map(([b, s]) => bar(colorOf(b.id), b.name, s.total ? s.cost / s.total * 100 : 0, 100, (s.total ? Math.round(s.cost / s.total * 100) : 0) + '%')).join('')}</div>
+  ${weekdays(os)}${checkSizes(os)}${topClients(os)}</div>`;
 }
 
-/* orders */
+/* ---------- orders ---------- */
 function orderForm(b) {
   const o = editId ? D().orders.find(x => x.id === editId) : null;
   const val = (f, d = '') => esc(o?.[f] ?? d);
   const opt = (f, list, d) => list.map(([v, t]) => `<option value="${v}" ${(o?.[f] ?? d) === v ? 'selected' : ''}>${esc(t)}</option>`).join('');
+  const [, t] = range(), dflt = today() <= t && today() >= range()[0] ? today() : t;
   return `<form class="card" id="oform" data-biz="${esc(b.id)}"><h3>${o ? 'Редактировать заказ' : 'Новый заказ'}</h3>
-  <div class="two"><label>Дата<input type="date" name="date" value="${val('date', today())}" required></label><label>Клиент<input name="client" value="${val('client')}"></label></div>
+  <div class="two"><label>Дата<input type="date" name="date" value="${val('date', dflt)}" required></label><label>Клиент<input name="client" value="${val('client')}"></label></div>
   ${b.is_own ? `<label>Телефон<input name="phone" value="${val('phone')}" inputmode="tel"></label>` : ''}
   <label>Клиент заплатил (total, с доставкой)<input name="total" inputmode="decimal" value="${val('total')}" required></label>
   <div class="two"><label>Кост букета<input name="cost" inputmode="decimal" value="${val('cost')}"></label><label>Доставка<input name="delivery" inputmode="decimal" value="${val('delivery')}"></label></div>
@@ -197,45 +282,98 @@ function orderForm(b) {
   <div class="row-btns"><button class="b acc" type="submit">${o ? 'Сохранить' : 'Добавить заказ'}</button>
   ${o ? `<button class="b ghost" type="button" data-act="cancel">Отмена</button><button class="b ghost" type="button" data-act="del" data-id="${esc(o.id)}">Удалить</button>` : ''}</div><p class="note" id="ferr"></p></form>`;
 }
+function filteredOrders(b) {
+  const r = range(), qq = F.q.trim().toLowerCase();
+  const list = D().orders.filter(o => o.business_id === b.id && inR(o, r)
+    && (!qq || [o.client, o.note, o.phone, o.total].join(' ').toLowerCase().includes(qq))
+    && (!F.status || o.status === F.status) && (!F.deliv || o.delivered_by === F.deliv) && (!F.paid || o.paid_to === F.paid)
+    && (!F.flag || String(o.note || '').includes('⚠')));
+  const key = { date: o => dOf(o), client: o => String(o.client || '').toLowerCase(), total: o => num(o.total), cost: o => num(o.cost), del: o => num(o.delivery), profit: o => calcOrder(o, b).profit, mine: o => calcOrder(o, b).mine }[F.sort] || (o => dOf(o));
+  return list.sort((x, y) => { const a = key(x), c = key(y); return (a > c ? 1 : a < c ? -1 : 0) * F.dir });
+}
 function orderTable(b) {
-  const m = mk(ym), qq = q.trim().toLowerCase();
-  const os = D().orders.filter(o => o.business_id === b.id && String(o.date || '').slice(0, 7) === m && (!qq || [o.client, o.note, o.phone].join(' ').toLowerCase().includes(qq))).sort((x, y) => String(y.date).localeCompare(String(x.date)));
-  const st = { new: 'Новый', work: 'В работе', done: 'Выполнен' };
-  return `<input class="search" id="q" type="search" placeholder="Поиск по клиенту или заметке" value="${esc(q)}">
-  ${os.length ? `<table class="stack"><thead><tr><th>Дата</th><th>Клиент</th><th class="n">Total</th><th class="n">Кост</th><th class="n">Доставка</th><th class="n">Прибыль</th><th class="n">${b.is_own ? 'Статус' : 'Доля Coral'}</th></tr></thead><tbody>
-  ${os.map(o => { const c = calcOrder(o, b); return `<tr class="row" data-id="${esc(o.id)}" tabindex="0"><td>${esc(String(o.date).slice(8, 10) + '.' + String(o.date).slice(5, 7))}</td><td>${esc(o.client) || '—'}${o.note ? `<br><span class="note">${esc(o.note)}</span>` : ''}</td><td class="n">${money(c.total)}</td><td class="n">${money(c.cost)}</td><td class="n">${money(c.del)}</td><td class="n">${money(c.profit)}</td><td class="n">${b.is_own ? `<span class="pill">${st[o.status] || '—'}</span>` : money(c.mine)}</td></tr>` }).join('')}
-  </tbody></table><p class="note">Нажмите на заказ, чтобы изменить его.</p>` : `<p class="empty">${qq ? 'Ничего не найдено.' : 'В этом месяце заказов нет.'}</p>`}`;
+  const os = filteredOrders(b), shown = os.slice(0, F.limit), flagged = D().orders.some(o => o.business_id === b.id && String(o.note || '').includes('⚠'));
+  const th = (k, t, n) => `<th class="${n ? 'n' : ''}"><button class="sortb" data-sort="${k}">${t}${F.sort === k ? (F.dir > 0 ? ' ↑' : ' ↓') : ''}</button></th>`;
+  const sel = (id, cur, opts) => `<select id="${id}" class="fsel">${opts.map(([v, t]) => `<option value="${v}" ${cur === v ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>`;
+  const sumT = os.reduce((a, o) => a + num(o.total), 0), sumP = os.reduce((a, o) => a + calcOrder(o, b).profit, 0);
+  return `<div class="filters"><input class="search" id="fq" type="search" placeholder="Поиск: клиент, телефон, заметка, сумма" value="${esc(F.q)}">
+  ${b.is_own ? sel('fstatus', F.status, [['', 'Все статусы'], ['new', 'Новые'], ['work', 'В работе'], ['done', 'Выполненные']])
+    : sel('fdeliv', F.deliv, [['', 'Любая доставка'], ['coral', 'Доставлял Coral'], ['partner', 'Доставлял партнёр'], ['none', 'Без доставки']]) + sel('fpaid', F.paid, [['', 'Деньги у кого угодно'], ['partner', 'Деньги у партнёра'], ['coral', 'Деньги у Coral']])}
+  ${flagged ? `<label class="chk"><input type="checkbox" id="fflag" ${F.flag ? 'checked' : ''}> Только с ⚠</label>` : ''}
+  <button class="b ghost sm" data-act="csv" data-biz="${esc(b.id)}">Скачать CSV</button></div>
+  <p class="note">Найдено ${os.length} зак. на ${money(sumT)}, прибыль ${money(sumP)}</p>
+  ${os.length ? `<div class="scroll"><table class="stack"><thead><tr>${th('date', 'Дата')}${th('client', 'Клиент')}${th('total', 'Total', 1)}${th('cost', 'Кост', 1)}${th('del', 'Доставка', 1)}${th('profit', 'Прибыль', 1)}${b.is_own ? '<th class="n">Статус</th>' : th('mine', 'Доля Coral', 1)}</tr></thead><tbody>
+  ${shown.map(o => { const c = calcOrder(o, b), d = dOf(o); return `<tr class="row${editId === o.id ? ' sel' : ''}" data-id="${esc(o.id)}" tabindex="0"><td>${esc(d.slice(8, 10) + '.' + d.slice(5, 7) + '.' + d.slice(2, 4))}</td><td>${esc(o.client) || '—'}${o.note ? `<br><span class="note">${esc(String(o.note).slice(0, 80))}</span>` : ''}</td><td class="n">${money(c.total)}</td><td class="n">${money(c.cost)}</td><td class="n">${money(c.del)}</td><td class="n">${money(c.profit)}</td><td class="n">${b.is_own ? `<span class="pill">${ST[o.status] || '—'}</span>` : money(c.mine)}</td></tr>` }).join('')}
+  </tbody></table></div>${os.length > F.limit ? `<button class="b ghost" data-act="more">Показать ещё (${os.length - F.limit})</button>` : ''}<p class="note">Нажмите на заказ, чтобы изменить его.</p>` : `<p class="empty">Заказов не найдено.</p>`}`;
+}
+function bizKpis(b, s, p) {
+  const pp = num(b.partner_pct);
+  if (b.is_own) return `<div class="kpis">${kpi('Оборот', money(s.total), delta(s.total, p?.total))}${kpi('Заказов', s.n, delta(s.n, p?.n))}${kpi('Средний чек', money(s.n ? s.total / s.n : 0))}
+  ${kpi('Кост цветов', money(s.cost), '', `<small>${s.total ? Math.round(s.cost / s.total * 100) + '% от оборота' : ''}</small>`)}${kpi('Валовая прибыль', money(s.profit), delta(s.profit, p?.profit))}
+  ${kpi('Расходы', money(s.exp), '', '<small>доля месячных расходов за дни периода</small>')}${kpi('Чистая прибыль', money(s.mine), delta(s.mine, p?.mine), '', true)}</div>`;
+  return `<div class="kpis">${kpi('Заказов', s.n, delta(s.n, p?.n))}${kpi('Оборот', money(s.total), delta(s.total, p?.total))}${kpi('Средний чек', money(s.n ? s.total / s.n : 0))}${kpi('Чистая прибыль', money(s.profit), delta(s.profit, p?.profit))}
+  ${kpi(`Доля ${esc(b.name)} (${pp}%)`, money(s.theirs), '', '', !isAdmin())}${kpi(`Доля Coral (${100 - pp}%)`, money(s.mine), delta(s.mine, p?.mine), '', isAdmin())}</div>`;
 }
 function ownView(b) {
-  const m = mk(ym), s = sm(b, m), p = sm(b, mk(ym - 1)), es = D().expenses.filter(e => e.business_id === b.id && e.month === m);
-  return `<h1>${esc(b.name)}</h1><p class="sub">Свой магазин. Прибыль = total − кост цветов − доставка, затем минус расходы месяца.</p>
-  <div class="kpis"><div class="kpi"><span>Оборот</span><b>${money(s.total)}</b>${delta(s.total, p.total)}</div>
-  <div class="kpi"><span>Кост цветов</span><b>${money(s.cost)}</b><small>${s.total ? Math.round(s.cost / s.total * 100) + '% от оборота' : ''}</small></div>
-  <div class="kpi"><span>Валовая прибыль</span><b>${money(s.profit)}</b><small>${s.n} заказов</small></div>
-  <div class="kpi"><span>Расходы месяца</span><b>${money(s.exp)}</b></div>
-  <div class="kpi hi"><span>Чистая прибыль</span><b>${money(s.mine)}</b>${delta(s.mine, p.mine)}</div></div>
-  <div class="grid2"><div>${orderForm(b)}</div><div>${orderTable(b)}</div></div>
-  <h2>Расходы за месяц</h2><div class="grid2"><form class="card" id="eform" data-biz="${esc(b.id)}"><h3>Добавить расход</h3>
+  const r = range(), pr = prevRange(), s = sumR(b, r), p = sumR(b, pr);
+  const months = [...new Set(D().expenses.filter(e => e.business_id === b.id && e.month >= r[0].slice(0, 7) && e.month <= r[1].slice(0, 7)).map(e => e.month))];
+  const es = D().expenses.filter(e => e.business_id === b.id && months.includes(e.month)).sort((x, y) => x.month.localeCompare(y.month));
+  return `<h1>${esc(b.name)} · ${esc(label())}</h1><p class="sub">Свой магазин. Прибыль = total − кост цветов − доставка, затем минус расходы.</p>
+  ${bizKpis(b, s, p)}${chartBox('ch-own', [b], 'Динамика')}
+  <h2>Заказы</h2><div class="grid2"><div>${orderForm(b)}</div><div>${orderTable(b)}</div></div>
+  <h2>Расходы</h2><div class="grid2"><form class="card" id="eform" data-biz="${esc(b.id)}"><h3>Добавить расход</h3>
+  <label>Месяц<input type="month" name="month" value="${r[1].slice(0, 7)}" required></label>
   <label>Статья<select name="category">${COSTCATS.map(c => `<option>${c}</option>`).join('')}</select></label>
   <div class="two"><label>Сумма<input name="amount" inputmode="decimal" required></label><label>Заметка<input name="note"></label></div>
   <button class="b" type="submit">Добавить</button><p class="note" id="eerr"></p></form>
-  <div>${es.length ? `<table><thead><tr><th>Статья</th><th>Заметка</th><th class="n">Сумма</th><th></th></tr></thead><tbody>${es.map(e => `<tr><td>${esc(e.category)}</td><td>${esc(e.note)}</td><td class="n">${money(num(e.amount))}</td><td class="n"><button class="b ghost" data-act="edel" data-id="${esc(e.id)}" aria-label="Удалить расход">✕</button></td></tr>`).join('')}<tr class="tot"><td>Итого</td><td></td><td class="n">${money(s.exp)}</td><td></td></tr></tbody></table>` : `<p class="empty">Расходов за этот месяц нет.</p>`}</div></div>`;
+  <div>${es.length ? `<div class="scroll"><table><thead><tr><th>Месяц</th><th>Статья</th><th>Заметка</th><th class="n">Сумма</th><th></th></tr></thead><tbody>${es.map(e => `<tr><td>${esc(MSHORT[+e.month.slice(5, 7) - 1] + ' ' + e.month.slice(0, 4))}</td><td>${esc(e.category)}</td><td>${esc(e.note)}</td><td class="n">${money(num(e.amount))}</td><td class="n"><button class="b ghost sm" data-act="edel" data-id="${esc(e.id)}" aria-label="Удалить расход">✕</button></td></tr>`).join('')}<tr class="tot"><td>Итого за месяцы периода</td><td></td><td></td><td class="n">${money(es.reduce((a, e) => a + num(e.amount), 0))}</td><td></td></tr></tbody></table></div>` : `<p class="empty">Расходов за месяцы этого периода нет.</p>`}</div></div>`;
 }
 function partnerView(b) {
-  const m = mk(ym), s = sm(b, m), p = sm(b, mk(ym - 1)), pp = num(b.partner_pct);
-  return `<h1>${esc(b.name)} × Coral Flowers</h1><p class="sub">Прибыль = total − кост букета − доставка. Делим ${pp}% ${esc(b.name)} / ${100 - pp}% Coral.</p>
-  <div class="kpis"><div class="kpi"><span>Заказов</span><b>${s.n}</b>${delta(s.n, p.n)}</div>
-  <div class="kpi"><span>Оборот</span><b>${money(s.total)}</b></div><div class="kpi"><span>Чистая прибыль</span><b>${money(s.profit)}</b></div>
-  <div class="kpi ${isAdmin() ? '' : 'hi'}"><span>Доля ${esc(b.name)} (${pp}%)</span><b>${money(s.theirs)}</b></div>
-  <div class="kpi ${isAdmin() ? 'hi' : ''}"><span>Доля Coral (${100 - pp}%)</span><b>${money(s.mine)}</b></div></div>
-  <div class="banner"><span>Расчёт за месяц: <b style="font-size:20px">${settleText(s.settle, b)}</b><br><span class="note">Учтены кост букетов, доставка (кто её делал), доля Coral и то, кто получил деньги от клиента.</span></span>
+  const r = range(), s = sumR(b, r), p = sumR(b, prevRange()), pp = num(b.partner_pct), os = D().orders.filter(o => o.business_id === b.id && inR(o, r));
+  return `<h1>${esc(b.name)} × Coral Flowers</h1><p class="sub">${esc(label())}. Прибыль = total − кост букета − доставка. Делим ${pp}% ${esc(b.name)} / ${100 - pp}% Coral.</p>
+  ${bizKpis(b, s, p)}
+  <div class="banner"><span>Расчёт за период: <b style="font-size:20px">${settleText(s.settle, b)}</b><br><span class="note">Учтены кост букетов, доставка (кто её делал), доля Coral и то, кто получил деньги от клиента.</span></span>
   <button class="b ghost" data-act="copy" data-biz="${esc(b.id)}">Скопировать отчёт</button></div>
-  <div class="grid2"><div>${orderForm(b)}</div><div>${orderTable(b)}</div></div>`;
+  ${chartBox('ch-p', [b], 'Динамика')}
+  <div class="kpis wide">${weekdays(os)}${checkSizes(os)}${topClients(os, 5)}</div>
+  <h2>Заказы</h2><div class="grid2"><div>${orderForm(b)}</div><div>${orderTable(b)}</div></div>`;
 }
 function reportText(b) {
-  const s = sm(b, mk(ym)), d = new Date(Math.floor(ym / 12), ym % 12, 1), f = v => nf.format(Math.round(v)) + ' ' + currency, pp = num(b.partner_pct);
-  return `${b.name} × Coral Flowers, ${MONTHS[d.getMonth()].toLowerCase()} ${d.getFullYear()}\nЗаказов: ${s.n}\nКлиенты заплатили: ${f(s.total)}\nКост букетов: ${f(s.cost)}\nДоставка: ${f(s.del)}\nЧистая прибыль: ${f(s.profit)}\nДоля ${b.name} (${pp}%): ${f(s.theirs)}\nДоля Coral (${100 - pp}%): ${f(s.mine)}\nК расчёту: ${Math.abs(s.settle) < .5 ? '0' : s.settle > 0 ? b.name + ' платит Coral ' + f(s.settle) : 'Coral платит ' + b.name + ' ' + f(-s.settle)}`;
+  const s = sumR(b, range()), f = v => fmt(v, currency), pp = num(b.partner_pct);
+  return `${b.name} × Coral Flowers, ${label()}\nЗаказов: ${s.n}\nКлиенты заплатили: ${f(s.total)}\nКост букетов: ${f(s.cost)}\nДоставка: ${f(s.del)}\nЧистая прибыль: ${f(s.profit)}\nДоля ${b.name} (${pp}%): ${f(s.theirs)}\nДоля Coral (${100 - pp}%): ${f(s.mine)}\nК расчёту: ${Math.abs(s.settle) < .5 ? '0' : s.settle > 0 ? b.name + ' платит Coral ' + f(s.settle) : 'Coral платит ' + b.name + ' ' + f(-s.settle)}`;
 }
+
+/* ---------- clients ---------- */
+function clientRows() {
+  const r = range(), m = {};
+  for (const o of D().orders) {
+    if (!inR(o, r) || (C.biz && o.business_id !== C.biz)) continue;
+    const name = String(o.client || '').trim(); if (!name) continue;
+    const k = name.toLowerCase(), x = m[k] = m[k] || { name, phone: '', n: 0, t: 0, p: 0, first: '9999', last: '', biz: new Set() };
+    const b = BIZ(o.business_id); x.n++; x.t += num(o.total); x.p += b ? calcOrder(o, b).mine : 0; x.biz.add(o.business_id);
+    if (o.phone && !x.phone) x.phone = o.phone; const d = dOf(o); if (d < x.first) x.first = d; if (d > x.last) x.last = d;
+  }
+  const qq = C.q.trim().toLowerCase();
+  const list = Object.values(m).filter(x => !qq || (x.name + ' ' + x.phone).toLowerCase().includes(qq));
+  const key = { name: x => x.name.toLowerCase(), n: x => x.n, t: x => x.t, avg: x => x.t / x.n, p: x => x.p, last: x => x.last }[C.sort];
+  return list.sort((a, b) => { const x = key(a), y = key(b); return (x > y ? 1 : x < y ? -1 : 0) * C.dir });
+}
+function clientsView() {
+  const rows = clientRows(), shown = rows.slice(0, C.limit), rep = rows.filter(x => x.n > 1).length, T = rows.reduce((a, x) => a + x.t, 0);
+  const th = (k, t, n) => `<th class="${n ? 'n' : ''}"><button class="sortb" data-csort="${k}">${t}${C.sort === k ? (C.dir > 0 ? ' ↑' : ' ↓') : ''}</button></th>`;
+  const dd = d => d ? d.slice(8, 10) + '.' + d.slice(5, 7) + '.' + d.slice(2, 4) : '';
+  return `<h1>Клиенты · ${esc(label())}</h1><p class="sub">Все клиенты, у которых были заказы в выбранном периоде. Клиенты объединяются по имени.</p>
+  <div class="kpis">${kpi('Клиентов', nf.format(rows.length))}${kpi('Повторных', nf.format(rep), '', `<small>${rows.length ? Math.round(rep / rows.length * 100) : 0}% заказывали больше одного раза</small>`)}
+  ${kpi('Средняя сумма на клиента', money(rows.length ? T / rows.length : 0))}${kpi('Заказов на клиента', (rows.length ? rows.reduce((a, x) => a + x.n, 0) / rows.length : 0).toFixed(1).replace('.', ','))}</div>
+  <div class="filters"><input class="search" id="cq" type="search" placeholder="Поиск по имени или телефону" value="${esc(C.q)}">
+  <select id="cbiz" class="fsel"><option value="">Все магазины</option>${businesses.map(b => `<option value="${esc(b.id)}" ${C.biz === b.id ? 'selected' : ''}>${esc(b.name)}</option>`).join('')}</select>
+  <button class="b ghost sm" data-act="ccsv">Скачать CSV</button></div>
+  ${rows.length ? `<div class="scroll"><table class="stack"><thead><tr>${th('name', 'Клиент')}<th>Магазины</th>${th('n', 'Заказов', 1)}${th('t', 'Сумма', 1)}${th('avg', 'Ср. чек', 1)}${th('p', 'Ваша прибыль', 1)}${th('last', 'Последний заказ', 1)}</tr></thead><tbody>
+  ${shown.map(x => `<tr><td>${esc(x.name)}${x.phone ? `<br><span class="note">${esc(x.phone)}</span>` : ''}</td><td>${[...x.biz].map(id => `<span class="dot" title="${esc(BIZ(id)?.name)}" style="background:${colorOf(id)}"></span>`).join('')}</td><td class="n">${x.n}</td><td class="n">${money(x.t)}</td><td class="n">${money(x.t / x.n)}</td><td class="n">${money(x.p)}</td><td class="n">${dd(x.last)}</td></tr>`).join('')}
+  </tbody></table></div>${rows.length > C.limit ? `<button class="b ghost" data-act="cmore">Показать ещё (${rows.length - C.limit})</button>` : ''}` : '<p class="empty">Клиентов не найдено.</p>'}`;
+}
+
+/* ---------- settings ---------- */
 function settingsView() {
   const partners = businesses.filter(b => !b.is_own);
   return `<h1>Настройки</h1><p class="sub">Проценты партнёров, валюта и доступы.</p>
@@ -256,14 +394,18 @@ function preview(f) {
   pv.innerHTML = `Прибыль: <b>${money(c.profit)}</b>` + (b.is_own ? '' : ` · Coral: <b>${money(c.mine)}</b> · ${esc(b.name)}: <b>${money(c.theirs)}</b>`);
 }
 
+/* ---------- CSV ---------- */
+function download(name, rows) {
+  const csv = '﻿' + rows.map(r => r.map(v => { const s = String(v ?? ''); return /[";\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s }).join(';')).join('\n');
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' })); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+const r2 = v => Math.round(v * 100) / 100;
+
 /* ---------------- events ---------------- */
 const fail = (el, e) => { if ($(el)) $(el).textContent = 'Не удалось сохранить: ' + (e?.message || 'ошибка') };
 document.addEventListener('submit', async e => {
   e.preventDefault(); const f = e.target, fd = Object.fromEntries(new FormData(f));
-  if (f.id === 'lform') {
-    const { error } = await sb.auth.signInWithPassword({ email: fd.email, password: fd.password });
-    msg = error ? 'Неверный email или пароль.' : ''; if (error) render(); return;
-  }
+  if (f.id === 'lform') { const { error } = await sb.auth.signInWithPassword({ email: fd.email, password: fd.password }); msg = error ? 'Неверный email или пароль.' : ''; if (error) render(); return }
   if (demo) return;
   if (f.id === 'oform') {
     const b = BIZ(f.dataset.biz);
@@ -271,13 +413,13 @@ document.addEventListener('submit', async e => {
     if (b.is_own) { body.phone = fd.phone || ''; body.status = fd.status || 'done' } else { body.delivered_by = fd.delivered_by; body.paid_to = fd.paid_to }
     const r = editId ? await sb.from('orders').update(body).eq('id', editId) : await sb.from('orders').insert(body);
     if (r.error) return fail('ferr', r.error);
-    editId = null; if (fd.date) { const [y, mo] = fd.date.split('-').map(Number); ym = y * 12 + mo - 1 }
+    editId = null; const [a, z] = range(); if (fd.date && (fd.date < a || fd.date > z)) { P = { kind: P.kind === 'custom' || P.kind === 'all' ? 'month' : P.kind, anchor: fd.date }; store.set('period', P) }
     await loadAll(); render();
   } else if (f.id === 'eform') {
-    const r = await sb.from('expenses').insert({ business_id: f.dataset.biz, month: mk(ym), category: fd.category, amount: num(fd.amount), note: fd.note || '' });
+    const r = await sb.from('expenses').insert({ business_id: f.dataset.biz, month: fd.month, category: fd.category, amount: num(fd.amount), note: fd.note || '' });
     if (r.error) return fail('eerr', r.error); await loadAll(); render();
   } else if (f.id === 'sform') {
-    const c = await sb.from('settings').update({ currency: (fd.currency || '').trim() || 'AED' }).eq('id', 1);
+    const c = await sb.from('settings').update({ currency: (fd.currency || '').trim() || '£' }).eq('id', 1);
     if (c.error) return fail('serr', c.error);
     for (const b of businesses.filter(x => !x.is_own)) {
       const r = await sb.from('businesses').update({ name: fd[b.id + '.name'] || b.name, partner_pct: Math.min(100, Math.max(0, num(fd[b.id + '.partner_pct']))), delivered_by_default: fd[b.id + '.delivered_by_default'], paid_to_default: fd[b.id + '.paid_to_default'] }).eq('id', b.id);
@@ -286,28 +428,57 @@ document.addEventListener('submit', async e => {
     await loadAll(); render(); if ($('serr')) $('serr').textContent = 'Сохранено.';
   }
 });
+let typingT = null;
+document.addEventListener('input', e => {
+  const t = e.target, keep = (id) => { clearTimeout(typingT); typingT = setTimeout(() => { const p = t.selectionStart; render(); const n = $(id); if (n) { n.focus(); try { n.setSelectionRange(p, p) } catch (er) {} } }, 200) };
+  if (t.id === 'fq') { F.q = t.value; F.limit = 50; keep('fq') }
+  else if (t.id === 'cq') { C.q = t.value; C.limit = 50; keep('cq') }
+});
 document.addEventListener('change', async e => {
-  const s = e.target.closest('select[data-prof]'); if (!s) return;
+  const t = e.target;
+  if (t.id === 'pFrom' || t.id === 'pTo') { const f = $('pFrom').value, to = $('pTo').value; if (f && to) setP({ kind: 'custom', from: f <= to ? f : to, to: f <= to ? to : f }); return }
+  if (t.id === 'fstatus') { F.status = t.value; render(); return } if (t.id === 'fdeliv') { F.deliv = t.value; render(); return }
+  if (t.id === 'fpaid') { F.paid = t.value; render(); return } if (t.id === 'fflag') { F.flag = t.checked; render(); return }
+  if (t.id === 'cbiz') { C.biz = t.value; render(); return }
+  const s = t.closest('select[data-prof]'); if (!s) return;
   const r = await sb.from('profiles').update({ [s.dataset.f]: s.value || null }).eq('id', s.dataset.prof);
   if (r.error) alert('Не удалось сохранить: ' + r.error.message); await loadAll(); render();
 });
 document.addEventListener('click', async e => {
   if (e.target.id === 'logout') { await sb.auth.signOut(); return }
+  const k = e.target.closest('[data-kind]'); if (k) { const kind = k.dataset.kind; if (kind === 'custom') { const [f, t] = range(); setP({ kind, from: f, to: t }) } else setP({ kind, anchor: P.kind === 'custom' || P.kind === 'all' ? today() : (P.anchor || today()) }); return }
+  const mt = e.target.closest('[data-metric]'); if (mt) { metric = mt.dataset.metric; store.set('metric', metric); render(); return }
+  const so = e.target.closest('[data-sort]'); if (so) { const s = so.dataset.sort; F.dir = F.sort === s ? -F.dir : (s === 'client' ? 1 : -1); F.sort = s; render(); return }
+  const cs = e.target.closest('[data-csort]'); if (cs) { const s = cs.dataset.csort; C.dir = C.sort === s ? -C.dir : (s === 'name' ? 1 : -1); C.sort = s; render(); return }
   const row = e.target.closest('tr.row'); if (row) { editId = row.dataset.id; render(); $('oform')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); return }
   const a = e.target.closest('[data-act]'); if (!a) return; const act = a.dataset.act;
-  if (act === 'demo-on') { buildDemo(); demo = true; render() }
+  if (act === 'prev' || act === 'next') setP(shifted(P, act === 'prev' ? -1 : 1));
+  else if (act === 'now') setP(P.kind === 'custom' ? { kind: 'month', anchor: today() } : { ...P, anchor: today() });
+  else if (act === 'demo-on') { buildDemo(); demo = true; render() }
   else if (act === 'demo-off') { demo = false; editId = null; render() }
   else if (act === 'cancel') { editId = null; render() }
-  else if (act === 'del' || act === 'edel') {
-    if (demo) return; if (a.dataset.confirm !== '1') { a.dataset.confirm = '1'; a.textContent = 'Точно удалить?'; return }
+  else if (act === 'more') { F.limit += 100; render() }
+  else if (act === 'cmore') { C.limit += 100; render() }
+  else if (act === 'csv') {
+    const b = BIZ(a.dataset.biz), os = filteredOrders(b);
+    download(`${b.id}-${range()[0]}_${range()[1]}.csv`, [['Дата', 'Клиент', 'Телефон', 'Total', 'Кост', 'Доставка', 'Прибыль', 'Доля Coral', 'Доля партнёра', 'Доставлял', 'Деньги у', 'Статус', 'Заметка'],
+      ...os.map(o => { const c = calcOrder(o, b); return [dOf(o), o.client, o.phone, r2(c.total), r2(c.cost), r2(c.del), r2(c.profit), r2(c.mine), r2(c.theirs), o.delivered_by, o.paid_to, o.status, o.note] })]);
+  } else if (act === 'ccsv') {
+    download(`clients-${range()[0]}_${range()[1]}.csv`, [['Клиент', 'Телефон', 'Заказов', 'Сумма', 'Средний чек', 'Ваша прибыль', 'Первый заказ', 'Последний заказ', 'Магазины'],
+      ...clientRows().map(x => [x.name, x.phone, x.n, r2(x.t), r2(x.t / x.n), r2(x.p), x.first, x.last, [...x.biz].map(id => BIZ(id)?.name).join(', ')])]);
+  } else if (act === 'del' || act === 'edel') {
+    if (demo) return; if (a.dataset.confirm !== '1') { a.dataset.confirm = '1'; a.textContent = act === 'del' ? 'Точно удалить?' : 'Удалить?'; return }
     const r = await sb.from(act === 'del' ? 'orders' : 'expenses').delete().eq('id', a.dataset.id);
     if (!r.error) { editId = null; await loadAll(); render() }
   } else if (act === 'copy') { try { await navigator.clipboard.writeText(reportText(BIZ(a.dataset.biz))); a.textContent = 'Скопировано' } catch (err) { a.textContent = 'Не удалось скопировать' } }
 });
-document.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.matches('tr.row')) e.target.click() });
-$('mPrev').addEventListener('click', () => { ym--; editId = null; render() });
-$('mNext').addEventListener('click', () => { ym++; editId = null; render() });
-addEventListener('hashchange', () => { editId = null; q = ''; render() });
+document.addEventListener('keydown', e => {
+  if (e.key === 'Enter' && e.target.matches('tr.row')) e.target.click();
+  if (e.target.matches('input,select,textarea')) return;
+  if (e.key === 'ArrowLeft' && P.kind !== 'all') setP(shifted(P, -1));
+  if (e.key === 'ArrowRight' && P.kind !== 'all') setP(shifted(P, 1));
+});
+addEventListener('hashchange', () => { editId = null; F = { ...F, q: '', status: '', deliv: '', paid: '', flag: false, limit: 50 }; render(); scrollTo(0, 0) });
 
 /* ---------------- start ---------------- */
 async function onSession(session) {
