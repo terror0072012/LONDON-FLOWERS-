@@ -48,3 +48,21 @@ test('sumPeriod считает только заказы в границах п�
   const s = sumPeriod(os, { id: 'lotus', partner_pct: 50, paid_to_default: 'partner' }, '2026-12-01', '2026-12-07');
   assert.equal(s.n, 1); assert.equal(s.profit, 50); assert.equal(s.mine, 25); assert.equal(s.deliveries, 1);
 });
+
+import { easter, mothersDayUK, guessOccasion, nextAnniversary } from '../src/occasions.js';
+test('Пасха и День матери UK', () => {
+  assert.equal(easter(2026), '2026-04-05');
+  assert.equal(easter(2027), '2027-03-28');
+  assert.equal(mothersDayUK(2026), '2026-03-15');
+  assert.equal(mothersDayUK(2027), '2027-03-07');
+});
+test('повод по дате', () => {
+  assert.equal(guessOccasion('2026-02-13'), 'valentines');
+  assert.equal(guessOccasion('2026-03-07'), 'womens_day');
+  assert.equal(guessOccasion('2026-03-14'), 'mothers_day');
+  assert.equal(guessOccasion('2026-06-01'), '');
+});
+test('ближайшая годовщина', () => {
+  assert.deepEqual(nextAnniversary('2025-12-20', '2026-12-12'), { date: '2026-12-20', days: 8 });
+  assert.deepEqual(nextAnniversary('2025-01-05', '2026-12-12'), { date: '2027-01-05', days: 24 });
+});

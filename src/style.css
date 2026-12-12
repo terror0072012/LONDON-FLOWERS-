@@ -97,3 +97,8 @@ tr.sel td{background:var(--panel)}
 td a{color:inherit;text-decoration:none}td a:hover{text-decoration:underline}
 @media(max-width:600px){.pbar{position:static}.pnav b{min-width:0}}
 .kpi small{display:block}
+tr.warn td:first-child{box-shadow:inset 3px 0 0 var(--bad)}
+tr.muted td{opacity:.55}
+.tags{display:inline-flex;flex-wrap:wrap;gap:4px;margin-top:2px}
+.pill.good{background:color-mix(in srgb,var(--good) 18%,transparent);color:var(--good)}
+.pill.bad{background:color-mix(in srgb,var(--bad) 16%,transparent);color:var(--bad)}
